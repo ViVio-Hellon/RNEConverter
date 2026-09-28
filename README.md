@@ -82,6 +82,24 @@ RNEConverter/
 
 CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。
 
+## python-web-tools（梱包資材総合ツール）との整合
+
+梱包資材総合ツールは仕掛台帳を **sqlite3 のまま**読みます（`packaging_tool/config.py` の `LOT_DB_FILES`、`import_specs.py` の `LOT_IMPORT_SPECS`）。本ツールの既定値はそれに合わせてあります。
+
+| 梱包資材総合ツールが期待するもの | 本ツールの出力 |
+|---|---|
+| ファイル名 `SIKALOT.sqlite3` / `SIKAHIKI.sqlite3` / `SIKAODR.sqlite3`（NOW なし） | `config/rne_list.json` の `output` を SIKALOT / SIKAHIKI / SIKAODR にしてある |
+| 置き場所 `\\nlmsrvngy03\Read\【New】仕掛\台帳`（設定画面で変更可） | `output.save_dir` の既定値と同じ |
+| テーブル名「仕掛」 | 同じ |
+| 列名は RNE のまま（`ﾛｯﾄ番号`、`ｵｰﾀﾞｰ板厚`、`品質ｸﾞﾚｰﾄﾞ_表面処理` など半角カナ） | Page1 の 1 行目をそのまま列名にするので同じ |
+| 型は向こうで変換（to_text / to_real / to_int）。引当番号は文字列扱い | TEXT / INTEGER / REAL のどれでも読める。引当番号は先頭ゼロ保持のため TEXT |
+| 文字は UTF-8（CP932 も自動判定するが UTF-8 が本来） | UTF-8 |
+| WAL 不可（共有フォルダで開けない） | journal_mode=DELETE。WAL は設定検証で拒否 |
+| 読むときは手元に写してすぐ閉じる。上流が差し替えられずに `.pending_` が溜まる問題を避ける | 完成後に `os.replace` で差し替え。開かれていた場合だけ世代ファイルに逃がす |
+| 仕掛ロットに `BOX最終実績_設備名/板厚/板幅/板丈/枚本数` の列がある前提（2026-09-24 以降の RNE） | RNE が出す列をそのまま通す。受領した SIKALOTNOW.accdb は旧形式で、この列が無い。新しい RNE を使うこと |
+
+CSV は梱包資材総合ツールでは使いません（sqlite3 だけを探す）。CSV は Excel / VBA など SQLite を読めないツール向けです。
+
 ## 既存 accdb からの移行・検証
 
 ```

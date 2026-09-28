@@ -40,9 +40,11 @@ def build_database(db_path: Path, table: str, columns: Sequence[str], types: Dic
     db_path = Path(db_path)
     if db_path.exists():
         db_path.unlink()
-    for col in key_columns:
-        if col not in columns:
-            raise ValueError(f"key_columns の列がありません: {col}")
+    # RNE の列が変わって鍵の列が無くなっても、出力そのものは止めない（索引だけ付けない）
+    missing = [c for c in key_columns if c not in columns]
+    if missing:
+        log.warning("key_columns の列が無いため索引を作りません: %s", missing)
+        key_columns = [c for c in key_columns if c in columns]
 
     conn = sqlite3.connect(str(db_path), timeout=busy_timeout_sec, isolation_level=None)
     try:

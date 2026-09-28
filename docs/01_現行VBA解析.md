@@ -516,3 +516,7 @@ Python (標準ライブラリ)
 - 空値は空文字（既定のまま）。RNE 名は仮名で OK。
 - ツールに「実行」「設定」タブを追加（`app/gui.py`、`Start.vbs` は `--gui` で起動）。設定タブは出力先・参照先・RNE 一覧・認証を編集し、`config/*.json` と `%LOCALAPPDATA%` の credentials.json に保存する（`app/config_store.py`、テスト付き）。
 - 検証: 単体テスト 13 件成功。仮想ディスプレイ上で GUI の設定保存と実行（sqlite3 + csv の配布）を確認。
+
+### 18-3. python-web-tools との整合（2026-09-28）
+
+梱包資材総合ツール（ViVio-Hellon/python-web-tools）は仕掛台帳を sqlite3 のまま読む。`config.LOT_DB_FILES` = SIKALOT / SIKAHIKI / SIKAODR（.sqlite3、NOW なし）、テーブル「仕掛」、列名は RNE の半角カナのまま、型は向こうで変換、UTF-8、WAL 不可、読むときは手元に写してすぐ閉じる。本ツールの出力名の既定値を SIKALOT / SIKAHIKI / SIKAODR に変更。仕掛ロットは 2026-09-24 以降の RNE（BOX最終実績_* 列あり）が前提で、受領した accdb は旧形式。CSV 併出力は既定で有効にした（Excel/VBA 向け。梱包資材総合ツールは使わない）。

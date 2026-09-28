@@ -30,7 +30,7 @@
     "replace_retries": 10,
     "replace_wait_sec": 3,
     "also_write_local_copy": true,
-    "also_write_csv": false,
+    "also_write_csv": true,
     "csv_encoding": "cp932"
   },
   "lock": {
