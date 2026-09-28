@@ -1,0 +1,23 @@
+[
+  {
+    "enabled": true,
+    "rne": "SIKAHIKINOW.RNE",
+    "output": "SIKAHIKINOW",
+    "key_columns": ["引当番号"],
+    "type_overrides": {}
+  },
+  {
+    "enabled": true,
+    "rne": "SIKALOTNOW.RNE",
+    "output": "SIKALOTNOW",
+    "key_columns": ["ﾛｯﾄ番号", "BOX番号"],
+    "type_overrides": {}
+  },
+  {
+    "enabled": true,
+    "rne": "SIKAODRNOW.RNE",
+    "output": "SIKAODRNOW",
+    "key_columns": ["受注番号"],
+    "type_overrides": {}
+  }
+]

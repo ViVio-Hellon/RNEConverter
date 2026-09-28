@@ -1,0 +1,96 @@
+# RNEConverter（Python 版）
+
+SymNavi の RNE 問合せ結果を **SQLite (.sqlite3)** に変換して共有フォルダへ配布するツールです。
+旧 Excel VBA 版（仕掛.accdb を作っていたもの）の置き換えです。解析結果は `docs/01_現行VBA解析.md` にあります。
+
+- Python 標準ライブラリだけで動きます（sqlite3 / csv / logging / subprocess / tkinter）。
+- Python 標準ライブラリでできない 2 点（SymNavi の DDE 操作、BIFF .xls の読取）だけ VBScript を `cscript.exe` で実行します。ACE OLEDB が必要なのはこの xls 読取だけです。
+- SQLite への書込と共有フォルダへの配布は Python 直結です。
+
+```
+Python (標準ライブラリ)
+  ├─ subprocess ── SymNavi.exe を起動 / 終了（PID で管理）
+  ├─ subprocess ── cscript.exe ── app/extract/vbs/symnavi_dde.vbs ── Excel.Application(COM) ── DDE ── SymNavi
+  │                             └─ app/extract/vbs/xls_to_tsv.vbs ── ADODB + ACE(Excel 8.0) ── Temp.xls → TSV
+  ├─ csv ───────── TSV を読む
+  ├─ transform ─── 列型を推定（日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）
+  ├─ sqlite3 ───── ローカル work に <出力名>.sqlite3 を生成（1 トランザクション、_meta 付き）
+  ├─ publisher ─── 共有フォルダへ tmp コピー → os.replace で差し替え（失敗時は世代ファイル + ポインタ）
+  └─ logging ───── %LOCALAPPDATA%\RNEConverter\logs
+```
+
+## フォルダ構成
+
+```
+RNEConverter/
+├─ Start.vbs            通常起動（コンソール非表示、tkinter の進捗窓）
+├─ start.bat            診断起動（コンソール表示、引数をそのまま渡す）
+├─ start_app.py         Python 側の起動開始点
+├─ app/
+│  ├─ main.py           実行フロー
+│  ├─ config.py         設定読込・検証
+│  ├─ paths.py          %LOCALAPPDATA% 配置
+│  ├─ locking.py        多重起動防止（ローカル / 共有）
+│  ├─ backup.py         旧 Ms1 のバックアップ
+│  ├─ progress.py       進捗表示（tkinter / コンソール）
+│  ├─ extract/          SymNavi 抽出（symnavi.py + vbs/）
+│  ├─ transform/        TSV 読取・型推定
+│  └─ store/            SQLite 生成・配布・読取ヘルパー
+├─ config/
+│  ├─ settings.json     動作設定
+│  ├─ rne_list.json     旧 Ms2（RNE ごとの出力定義）
+│  ├─ backup_list.json  旧 Ms1（バックアップ定義）
+│  └─ credentials.example.json
+├─ rne/                 RNE ファイル置き場（git 管理外）
+├─ tools/accdb_to_sqlite.py   既存 accdb → sqlite3 の移行・検証
+├─ tests/               単体テスト（python -m unittest discover -s tests -t .）
+└─ docs/                解析ドキュメント
+```
+
+ユーザー別ローカル領域 `%LOCALAPPDATA%\RNEConverter\` に runtime（ロック、last_run.json）、logs、work（一時 xls/tsv/sqlite3）、backup（配布した sqlite3 の控え）、config（credentials.json）を置きます。
+
+## セットアップ
+
+1. Python 3.8 以上を用意する（追加パッケージ不要）。
+2. `rne/` に RNE ファイルを置き、`config/rne_list.json` の `rne` / `output` / `key_columns` を合わせる。
+3. `config/settings.json` の `output.save_dir`（配布先の共有フォルダ）と `symnavi.*` を確認する。
+   ACE OLEDB が 32bit の場合は `cscript.path` を `C:\Windows\SysWOW64\cscript.exe` にする。
+4. `config/credentials.example.json` を `%LOCALAPPDATA%\RNEConverter\config\credentials.json` にコピーして SymNavi の ID / PASS を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）。
+5. `start.bat --check-config` で設定を検証する。
+
+## 実行
+
+- 通常: `Start.vbs` をダブルクリック。
+- 診断: `start.bat`（コンソールが残る）。`--only SIKAHIKINOW` で 1 本だけ、`--extract-mode tsv_dir` で SymNavi なしに `rne/<output>.tsv` から変換。
+- 終了コード: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は `%LOCALAPPDATA%\RNEConverter\logs\` と `runtime\last_run.json`。
+
+## 出力
+
+配布先に `<output>.sqlite3` ができます。テーブル名は `仕掛`（`rne_list.json` の `table_name` で変更可）。
+`_meta` テーブルに生成時刻・元 RNE・行数・列型を記録します。読む側は `app/store/reader.py` の `read_all` / `read_meta` を参照してください（読み取り専用で開き、すぐ閉じる）。
+
+## 既存 accdb からの移行・検証
+
+```
+python tools\accdb_to_sqlite.py --accdb \\srv\share\SIKAHIKINOW.accdb --out SIKAHIKINOW.sqlite3 --key 引当番号
+```
+
+## 設計上の判断（確認事項への対応）
+
+| 確認事項 | 対応 |
+|---|---|
+| DB 接続方式 | Python 標準 `sqlite3` に直結。ACE / ADO は xls 読取と accdb 移行だけ |
+| SQL 方言・データ型 | 実値から TEXT / INTEGER / REAL を推定。日時は ISO 文字列のまま、先頭ゼロは TEXT。`type_overrides` で強制可 |
+| 複数 PC からの共有アクセス | 書くのはコンバータ 1 台だけ（案A）。読む側は読み取り専用 |
+| 書き込み競合 | 生成はローカルで行い、完成後に共有フォルダへ差し替え。共有フォルダ上で書き足さない |
+| Access 特有の処理 | ADOX / Recordset / laccdb は廃止 |
+| 長時間放置・接続保持 | バッチは処理ごとに接続を開閉して終了する。常駐しない |
+| 古いデータ | `_meta.generated_at` で鮮度が分かる。配布は必ず完成品 |
+| セッション・ブラウザ | 該当なし（ブラウザを使わない） |
+| メモリ・ハンドル・ロック | with / finally で必ず閉じる。cscript は timeout 付き。SymNavi は PID で終了 |
+| 日付変更・マスタ更新 | 設定は実行ごとに読む。一時ファイル名は時刻 + PID |
+| SQLite のロック / database is locked | 書込は 1 プロセス・1 トランザクション。読む側は `reader.with_retry` で待って再試行 |
+| 同時更新によるデータ消失 | 同時更新が存在しない構成（単一ライター） |
+| 書込待ち・リトライ | 差し替えは `replace_retries` 回、失敗時は世代ファイル + `.current.json` |
+| 読取中に別 PC が書く | 差し替え方式なので読む側は常に完成ファイルを見る。開いたままにしないこと |
+| 共有フォルダ上の SQLite の妥当性 | 単一ライター + 読み取り専用なら実用可。WAL は設定で拒否 |

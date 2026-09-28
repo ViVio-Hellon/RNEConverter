@@ -1,0 +1,111 @@
+"""完成した SQLite ファイルを共有フォルダへ「差し替え」で配布する（案A）。
+
+手順:
+1. 共有フォルダに <name>.sqlite3.tmp-<pid> としてコピーする（書込中のファイルは誰も読まない）。
+2. os.replace で <name>.sqlite3 に原子的に置き換える。
+   誰かが開いていて置き換えできない（PermissionError）場合は待って再試行する。
+3. 再試行しても置き換えできなければ、<name>.<時刻>.sqlite3 として置き、
+   <name>.current.json に最新ファイル名を書く（読む側はこのポインタを見れば最新を辿れる）。
+4. 古い世代ファイルは keep_versions 世代だけ残して削除する。
+
+旧 VBA は既存 accdb を削除してから作り直していたため、読み手が開いていると失敗し、
+以降の処理も止まっていた。ここでは「完成品を作ってから置き換える」ので中途半端な状態を見せない。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional
+
+log = logging.getLogger(__name__)
+
+
+class PublishError(Exception):
+    pass
+
+
+def _cleanup_tmp(dest_dir: Path, name: str) -> None:
+    for p in dest_dir.glob(f"{name}.sqlite3.tmp-*"):
+        try:
+            p.unlink()
+            log.info("残っていた一時ファイルを削除: %s", p)
+        except OSError as e:
+            log.warning("一時ファイルを削除できません: %s (%s)", p, e)
+
+
+def _prune_versions(dest_dir: Path, name: str, keep: int) -> None:
+    pat = re.compile(re.escape(name) + r"\.\d{8}T\d{6}\.sqlite3$")
+    files = sorted((p for p in dest_dir.iterdir() if pat.match(p.name)), key=lambda p: p.name)
+    for p in files[:-keep] if keep > 0 else files:
+        try:
+            p.unlink()
+            log.info("古い世代を削除: %s", p)
+        except OSError as e:
+            log.warning("古い世代を削除できません: %s (%s)", p, e)
+
+
+def publish(local_db: Path, dest_dir: Path, name: str, retries: int = 10, wait_sec: float = 3.0,
+            keep_versions: int = 3) -> Path:
+    dest_dir = Path(dest_dir)
+    if not dest_dir.is_dir():
+        raise PublishError(f"保存先フォルダに到達できません: {dest_dir}")
+    _cleanup_tmp(dest_dir, name)
+
+    tmp = dest_dir / f"{name}.sqlite3.tmp-{os.getpid()}"
+    final = dest_dir / f"{name}.sqlite3"
+    shutil.copyfile(local_db, tmp)
+    if tmp.stat().st_size != Path(local_db).stat().st_size:
+        tmp.unlink(missing_ok=True)
+        raise PublishError("コピー後のサイズが一致しません")
+
+    last_err: Optional[Exception] = None
+    for attempt in range(1, retries + 1):
+        try:
+            os.replace(tmp, final)
+            log.info("配布完了: %s (試行 %d)", final, attempt)
+            _write_pointer(dest_dir, name, final.name)
+            _prune_versions(dest_dir, name, keep_versions)
+            return final
+        except PermissionError as e:
+            last_err = e
+            log.warning("置き換えできません（誰かが開いている可能性）: %s 試行 %d/%d: %s", final, attempt, retries, e)
+        except OSError as e:
+            last_err = e
+            log.warning("置き換えに失敗: %s 試行 %d/%d: %s", final, attempt, retries, e)
+        time.sleep(wait_sec * min(attempt, 5))
+
+    versioned = dest_dir / f"{name}.{datetime.now():%Y%m%dT%H%M%S}.sqlite3"
+    os.replace(tmp, versioned)
+    _write_pointer(dest_dir, name, versioned.name)
+    _prune_versions(dest_dir, name, keep_versions)
+    log.error("差し替えできなかったため世代ファイルとして配布しました: %s（最後のエラー: %s）", versioned, last_err)
+    return versioned
+
+
+def _write_pointer(dest_dir: Path, name: str, filename: str) -> None:
+    pointer = dest_dir / f"{name}.current.json"
+    data = {"file": filename, "published_at": datetime.now().isoformat(timespec="seconds"), "host": socket.gethostname()}
+    tmp = pointer.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, pointer)
+
+
+def resolve_current(dest_dir: Path, name: str) -> Path:
+    """読む側向け: ポインタがあればそれを、無ければ <name>.sqlite3 を返す。"""
+    pointer = Path(dest_dir) / f"{name}.current.json"
+    if pointer.exists():
+        try:
+            data = json.loads(pointer.read_text(encoding="utf-8"))
+            p = Path(dest_dir) / data["file"]
+            if p.exists():
+                return p
+        except Exception:
+            pass
+    return Path(dest_dir) / f"{name}.sqlite3"

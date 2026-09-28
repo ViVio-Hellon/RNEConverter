@@ -1,0 +1,41 @@
+{
+  "app_id": "RNEConverter",
+  "display_name": "RNE Converter (SQLite)",
+  "symnavi": {
+    "exe": "C:\\NAVICL\\bin\\SymNavi.exe",
+    "args": "-d -u",
+    "server": "NlmFaNgyNavd",
+    "dde_app": "SymNavi",
+    "dde_topic": "Macro",
+    "sheet_name": "Page1",
+    "process_name": "SymNavi.exe",
+    "startup_wait_sec": 30,
+    "dde_timeout_sec": 300
+  },
+  "cscript": {
+    "path": "C:\\Windows\\System32\\cscript.exe",
+    "timeout_sec": 900
+  },
+  "extract": {
+    "mode": "symnavi",
+    "rne_dir": "{APP_ROOT}/rne",
+    "tsv_dir": "{APP_ROOT}/rne"
+  },
+  "output": {
+    "save_dir": "\\\\nlmsrvngy03\\Read\\【New】仕掛\\台帳",
+    "table_name": "仕掛",
+    "empty_as_null": false,
+    "journal_mode": "DELETE",
+    "keep_versions": 3,
+    "replace_retries": 10,
+    "replace_wait_sec": 3,
+    "also_write_local_copy": true
+  },
+  "lock": {
+    "share_lock": true,
+    "stale_minutes": 120
+  },
+  "backup": {
+    "min_size_bytes": 90000
+  }
+}

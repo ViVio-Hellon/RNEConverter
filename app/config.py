@@ -1,0 +1,200 @@
+"""設定の読込と検証。
+
+- config/settings.json : 動作設定（SymNavi、cscript、出力先、ロック）
+- config/rne_list.json : 旧 Ms2 シート相当（RNE ごとの出力定義）
+- config/backup_list.json : 旧 Ms1 シート相当（バックアップ定義）
+- <LOCALAPPDATA>/<app_id>/config/credentials.json : SymNavi の ID/PASS（リポジトリには入れない）
+  環境変数 RNE_SYMNAVI_ID / RNE_SYMNAVI_PASS があればそちらを優先する。
+
+パス文字列中の "{APP_ROOT}" はアプリ本体のフォルダに、"{LOCALAPPDATA}" はローカル領域に置換する。
+旧 VBA の "ThisWorkbook.Path" と同じ役割。
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass
+class SymNaviConfig:
+    exe: str = r"C:\NAVICL\bin\SymNavi.exe"
+    args: str = "-d -u"
+    server: str = "NlmFaNgyNavd"
+    dde_app: str = "SymNavi"
+    dde_topic: str = "Macro"
+    sheet_name: str = "Page1"
+    process_name: str = "SymNavi.exe"
+    startup_wait_sec: int = 20
+    dde_timeout_sec: int = 180
+
+
+@dataclass
+class CscriptConfig:
+    path: str = r"C:\Windows\System32\cscript.exe"
+    timeout_sec: int = 900
+
+
+@dataclass
+class OutputConfig:
+    save_dir: str = ""
+    table_name: str = "仕掛"
+    empty_as_null: bool = False
+    journal_mode: str = "DELETE"
+    keep_versions: int = 3
+    replace_retries: int = 10
+    replace_wait_sec: float = 3.0
+    also_write_local_copy: bool = True
+
+
+@dataclass
+class ExtractConfig:
+    mode: str = "symnavi"          # "symnavi" | "tsv_dir"（検証用: 既存 TSV を読む）
+    rne_dir: str = "{APP_ROOT}/rne"
+    tsv_dir: str = "{APP_ROOT}/rne"
+
+
+@dataclass
+class LockConfig:
+    share_lock: bool = True
+    stale_minutes: int = 120
+
+
+@dataclass
+class BackupConfig:
+    min_size_bytes: int = 90000
+
+
+@dataclass
+class RneEntry:
+    rne: str
+    output: str
+    enabled: bool = True
+    table_name: Optional[str] = None
+    key_columns: List[str] = field(default_factory=list)
+    type_overrides: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class BackupEntry:
+    source_dir: str
+    file_name: str
+    target_dir: str
+    enabled: bool = True
+
+
+@dataclass
+class Settings:
+    app_id: str = "RNEConverter"
+    display_name: str = "RNE Converter"
+    symnavi: SymNaviConfig = field(default_factory=SymNaviConfig)
+    cscript: CscriptConfig = field(default_factory=CscriptConfig)
+    output: OutputConfig = field(default_factory=OutputConfig)
+    extract: ExtractConfig = field(default_factory=ExtractConfig)
+    lock: LockConfig = field(default_factory=LockConfig)
+    backup: BackupConfig = field(default_factory=BackupConfig)
+    rne_list: List[RneEntry] = field(default_factory=list)
+    backup_list: List[BackupEntry] = field(default_factory=list)
+    credentials: Dict[str, str] = field(default_factory=dict)
+
+
+def _read_json(path: Path, required: bool = True) -> Any:
+    if not path.exists():
+        if required:
+            raise ConfigError(f"設定ファイルがありません: {path}")
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"設定ファイルの JSON が壊れています: {path} ({e})") from e
+
+
+def _fill(dc_type, data: Optional[dict]):
+    """dict から dataclass を作る。未知のキーは無視、欠けたキーは既定値。"""
+    if not data:
+        return dc_type()
+    known = {f for f in dc_type.__dataclass_fields__}
+    return dc_type(**{k: v for k, v in data.items() if k in known})
+
+
+def expand_path(value: str, app_root: Path, local_base: Path) -> str:
+    return (value.replace("{APP_ROOT}", str(app_root))
+                 .replace("{LOCALAPPDATA}", str(local_base)))
+
+
+def load_settings(app_root: Path, local_base: Path) -> Settings:
+    cfg_dir = app_root / "config"
+    raw = _read_json(cfg_dir / "settings.json")
+    s = Settings(
+        app_id=raw.get("app_id", "RNEConverter"),
+        display_name=raw.get("display_name", "RNE Converter"),
+        symnavi=_fill(SymNaviConfig, raw.get("symnavi")),
+        cscript=_fill(CscriptConfig, raw.get("cscript")),
+        output=_fill(OutputConfig, raw.get("output")),
+        extract=_fill(ExtractConfig, raw.get("extract")),
+        lock=_fill(LockConfig, raw.get("lock")),
+        backup=_fill(BackupConfig, raw.get("backup")),
+    )
+
+    rne_raw = _read_json(cfg_dir / "rne_list.json") or []
+    s.rne_list = [_fill(RneEntry, r) for r in rne_raw]
+    bk_raw = _read_json(cfg_dir / "backup_list.json", required=False) or []
+    s.backup_list = [_fill(BackupEntry, b) for b in bk_raw]
+
+    # パス展開
+    s.output.save_dir = expand_path(s.output.save_dir, app_root, local_base)
+    s.extract.rne_dir = expand_path(s.extract.rne_dir, app_root, local_base)
+    s.extract.tsv_dir = expand_path(s.extract.tsv_dir, app_root, local_base)
+    for b in s.backup_list:
+        b.source_dir = expand_path(b.source_dir, app_root, local_base)
+        b.target_dir = expand_path(b.target_dir, app_root, local_base)
+
+    # 認証情報（環境変数 > ローカル config）
+    cred: Dict[str, str] = {}
+    cred_file = local_base / "config" / "credentials.json"
+    data = _read_json(cred_file, required=False)
+    if isinstance(data, dict):
+        cred.update({k: str(v) for k, v in data.items()})
+    if os.environ.get("RNE_SYMNAVI_ID"):
+        cred["id"] = os.environ["RNE_SYMNAVI_ID"]
+    if os.environ.get("RNE_SYMNAVI_PASS"):
+        cred["pass"] = os.environ["RNE_SYMNAVI_PASS"]
+    s.credentials = cred
+
+    validate(s)
+    return s
+
+
+def validate(s: Settings) -> None:
+    errors: List[str] = []
+    if not s.output.save_dir:
+        errors.append("output.save_dir が未設定です")
+    if s.output.journal_mode.upper() not in ("DELETE", "TRUNCATE", "PERSIST", "MEMORY", "WAL", "OFF"):
+        errors.append(f"output.journal_mode が不正です: {s.output.journal_mode}")
+    if s.output.journal_mode.upper() == "WAL":
+        errors.append("output.journal_mode=WAL は共有フォルダでは使えません（同一ホストの共有メモリが前提）")
+    if s.extract.mode not in ("symnavi", "tsv_dir"):
+        errors.append(f"extract.mode が不正です: {s.extract.mode}")
+    if not s.rne_list:
+        errors.append("rne_list.json に定義がありません")
+    seen = set()
+    for r in s.rne_list:
+        if not r.rne or not r.output:
+            errors.append(f"rne_list の rne / output は必須です: {r}")
+        if r.output in seen:
+            errors.append(f"rne_list の output が重複しています: {r.output}")
+        seen.add(r.output)
+        for col, t in r.type_overrides.items():
+            if t.upper() not in ("TEXT", "INTEGER", "REAL"):
+                errors.append(f"type_overrides の型が不正です: {r.output}.{col}={t}")
+    if s.extract.mode == "symnavi" and any(r.enabled for r in s.rne_list):
+        if not s.credentials.get("id") or not s.credentials.get("pass"):
+            errors.append("SymNavi の認証情報がありません（credentials.json か環境変数 RNE_SYMNAVI_ID / RNE_SYMNAVI_PASS）")
+    if errors:
+        raise ConfigError("\n".join(errors))

@@ -496,3 +496,16 @@ Python (標準ライブラリ)
 3. accdb 3 本の列プロファイルから SQLite の CREATE TABLE（3 テーブル + meta）を生成し、accdb → sqlite3 変換で同じ行数・値になることを確認。
 4. 監視レベル（レベル 1〜2）とフォルダ構成を決め、空の状態で起動・停止・ログを確認。
 5. app/ 配下に「抽出」「変換」「出力」「配布」を分けて実装。
+
+## 18. Python 実装（sqlite3 出力）
+
+リポジトリ直下に Python 版を実装した（使い方は README.md）。
+
+- SymNavi の DDE と BIFF 読取だけ VBScript（`app/extract/vbs/`）。SQLite 生成・配布・ロック・ログは Python 標準ライブラリ。
+- 列型は実値から推定（ISO 日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）。`_meta` に生成時刻・行数・型を記録。
+- 生成はローカル work に 1 トランザクション、共有フォルダへは tmp コピー → `os.replace` で差し替え。失敗時は世代ファイル + `.current.json`。
+- 単一ライター（案A）。多重起動防止はローカルロック + 共有ロック。WAL は設定検証で拒否。
+- 検証: 単体テスト 10 件成功。実データ 3 本（引当 1,492 / ロット 1,928 / オーダー 5,956 行）を TSV 経由で sqlite3 に変換し、値の不一致 0。引当と受注の結合 1,276 行。
+- 未検証: SymNavi の DDE と ACE による xls 読取（Windows でのみ確認可能）。
+
+次のステップ: Windows で `start.bat --only SIKAHIKINOW` の PoC、`tools/accdb_to_sqlite.py --accdb` で現行 accdb との突き合わせ。
