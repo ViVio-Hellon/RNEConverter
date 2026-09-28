@@ -32,6 +32,7 @@ class MainFlowTest(unittest.TestCase):
         s.extract.tsv_dir = str(self.rne_dir)
         s.output.save_dir = str(self.share)
         s.output.replace_wait_sec = 0
+        s.output.also_write_csv = True
         s.rne_list = [RneEntry(rne="SAMPLE.RNE", output="SAMPLE", key_columns=["引当番号"]),
                       RneEntry(rne="MISSING.RNE", output="MISSING")]
         self.settings = s
@@ -52,6 +53,12 @@ class MainFlowTest(unittest.TestCase):
         statuses = {r.get("output"): r.get("status") for r in rec["results"] if "output" in r}
         self.assertEqual(statuses, {"SAMPLE": "ok", "MISSING": "error"})
         self.assertTrue((self.paths.backup / "SAMPLE.sqlite3").exists())
+        csv_path = self.share / "SAMPLE.csv"
+        self.assertTrue(csv_path.exists())
+        lines = csv_path.read_text(encoding="cp932").splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(lines[0].startswith("ﾛｯﾄ番号,引当番号"))
+        self.assertIn("04000001", lines[1])
         self.assertFalse((self.share / ".rneconverter.lock").exists())
 
     def test_only_filter(self):

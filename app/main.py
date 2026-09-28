@@ -32,6 +32,7 @@ from .logsetup import setup_logging
 from .paths import AppPaths
 from .progress import ConsoleReporter, Reporter, run_with_ui
 from .store.publisher import PublishError, publish
+from .store.csv_writer import write_csv
 from .store.sqlite_writer import build_database
 from .transform.tsv_reader import read_tsv
 from .transform.typing_rules import convert_rows, infer_types
@@ -92,6 +93,17 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
         published = publish(local_db, Path(s.output.save_dir), entry.output,
                             retries=s.output.replace_retries, wait_sec=s.output.replace_wait_sec,
                             keep_versions=s.output.keep_versions)
+    if s.output.also_write_csv:
+        reporter.stage(f"{entry.output}: CSV を配布中")
+        local_csv = local_db.with_suffix(".csv")
+        write_csv(local_csv, columns, rows, s.output.csv_encoding)
+        with ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
+            publish(local_csv, Path(s.output.save_dir), entry.output, retries=s.output.replace_retries,
+                    wait_sec=s.output.replace_wait_sec, keep_versions=s.output.keep_versions, ext=".csv")
+        try:
+            local_csv.unlink()
+        except OSError:
+            pass
     if s.output.also_write_local_copy:
         keep = paths.backup / f"{entry.output}.sqlite3"
         try:
@@ -158,7 +170,8 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="rneconverter", description="RNE → SQLite 変換")
-    ap.add_argument("--ui", action="store_true", help="進捗を tkinter の窓で表示する")
+    ap.add_argument("--gui", action="store_true", help="実行・設定タブのある画面を開く（通常起動）")
+    ap.add_argument("--ui", action="store_true", help="即実行し、進捗だけを tkinter の窓で表示する")
     ap.add_argument("--only", action="append", help="この output 名だけ処理する（複数指定可）")
     ap.add_argument("--extract-mode", choices=["symnavi", "tsv_dir"], help="抽出方式を一時的に上書きする")
     ap.add_argument("--check-config", action="store_true", help="設定を検証して終了する")
@@ -168,6 +181,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     paths = AppPaths(_read_app_id(app_root)).ensure()
     setup_logging(paths.logs)
 
+    if args.gui:
+        from .gui import run_gui
+        return run_gui(app_root, paths)
     try:
         s = load_settings(app_root, paths.base)
     except ConfigError as e:

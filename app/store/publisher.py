@@ -31,8 +31,8 @@ class PublishError(Exception):
     pass
 
 
-def _cleanup_tmp(dest_dir: Path, name: str) -> None:
-    for p in dest_dir.glob(f"{name}.sqlite3.tmp-*"):
+def _cleanup_tmp(dest_dir: Path, name: str, ext: str = ".sqlite3") -> None:
+    for p in dest_dir.glob(f"{name}{ext}.tmp-*"):
         try:
             p.unlink()
             log.info("残っていた一時ファイルを削除: %s", p)
@@ -40,8 +40,8 @@ def _cleanup_tmp(dest_dir: Path, name: str) -> None:
             log.warning("一時ファイルを削除できません: %s (%s)", p, e)
 
 
-def _prune_versions(dest_dir: Path, name: str, keep: int) -> None:
-    pat = re.compile(re.escape(name) + r"\.\d{8}T\d{6}\.sqlite3$")
+def _prune_versions(dest_dir: Path, name: str, keep: int, ext: str = ".sqlite3") -> None:
+    pat = re.compile(re.escape(name) + r"\.\d{8}T\d{6}" + re.escape(ext) + "$")
     files = sorted((p for p in dest_dir.iterdir() if pat.match(p.name)), key=lambda p: p.name)
     for p in files[:-keep] if keep > 0 else files:
         try:
@@ -52,14 +52,15 @@ def _prune_versions(dest_dir: Path, name: str, keep: int) -> None:
 
 
 def publish(local_db: Path, dest_dir: Path, name: str, retries: int = 10, wait_sec: float = 3.0,
-            keep_versions: int = 3) -> Path:
+            keep_versions: int = 3, ext: str = ".sqlite3") -> Path:
+    """local_db を dest_dir/<name><ext> として差し替え配布する。ext は ".sqlite3" のほか ".csv" などにも使える。"""
     dest_dir = Path(dest_dir)
     if not dest_dir.is_dir():
         raise PublishError(f"保存先フォルダに到達できません: {dest_dir}")
-    _cleanup_tmp(dest_dir, name)
+    _cleanup_tmp(dest_dir, name, ext)
 
-    tmp = dest_dir / f"{name}.sqlite3.tmp-{os.getpid()}"
-    final = dest_dir / f"{name}.sqlite3"
+    tmp = dest_dir / f"{name}{ext}.tmp-{os.getpid()}"
+    final = dest_dir / f"{name}{ext}"
     shutil.copyfile(local_db, tmp)
     if tmp.stat().st_size != Path(local_db).stat().st_size:
         tmp.unlink(missing_ok=True)
@@ -70,8 +71,9 @@ def publish(local_db: Path, dest_dir: Path, name: str, retries: int = 10, wait_s
         try:
             os.replace(tmp, final)
             log.info("配布完了: %s (試行 %d)", final, attempt)
-            _write_pointer(dest_dir, name, final.name)
-            _prune_versions(dest_dir, name, keep_versions)
+            if ext == ".sqlite3":
+                _write_pointer(dest_dir, name, final.name)
+            _prune_versions(dest_dir, name, keep_versions, ext)
             return final
         except PermissionError as e:
             last_err = e
@@ -81,10 +83,11 @@ def publish(local_db: Path, dest_dir: Path, name: str, retries: int = 10, wait_s
             log.warning("置き換えに失敗: %s 試行 %d/%d: %s", final, attempt, retries, e)
         time.sleep(wait_sec * min(attempt, 5))
 
-    versioned = dest_dir / f"{name}.{datetime.now():%Y%m%dT%H%M%S}.sqlite3"
+    versioned = dest_dir / f"{name}.{datetime.now():%Y%m%dT%H%M%S}{ext}"
     os.replace(tmp, versioned)
-    _write_pointer(dest_dir, name, versioned.name)
-    _prune_versions(dest_dir, name, keep_versions)
+    if ext == ".sqlite3":
+        _write_pointer(dest_dir, name, versioned.name)
+    _prune_versions(dest_dir, name, keep_versions, ext)
     log.error("差し替えできなかったため世代ファイルとして配布しました: %s（最後のエラー: %s）", versioned, last_err)
     return versioned
 

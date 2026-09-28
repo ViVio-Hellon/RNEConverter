@@ -51,6 +51,8 @@ class OutputConfig:
     replace_retries: int = 10
     replace_wait_sec: float = 3.0
     also_write_local_copy: bool = True
+    also_write_csv: bool = False       # SQLite を読めないツール向けに <出力名>.csv も配布する
+    csv_encoding: str = "cp932"        # Excel / VBA がそのまま開ける既定。utf-8-sig も可
 
 
 @dataclass
@@ -179,6 +181,8 @@ def validate(s: Settings) -> None:
         errors.append(f"output.journal_mode が不正です: {s.output.journal_mode}")
     if s.output.journal_mode.upper() == "WAL":
         errors.append("output.journal_mode=WAL は共有フォルダでは使えません（同一ホストの共有メモリが前提）")
+    if s.output.csv_encoding.lower().replace("_", "-") not in ("cp932", "shift-jis", "utf-8", "utf-8-sig", "utf8", "utf8-sig"):
+        errors.append(f"output.csv_encoding が不正です: {s.output.csv_encoding}")
     if s.extract.mode not in ("symnavi", "tsv_dir"):
         errors.append(f"extract.mode が不正です: {s.extract.mode}")
     if not s.rne_list:

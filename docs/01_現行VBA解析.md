@@ -509,3 +509,10 @@ Python (標準ライブラリ)
 - 未検証: SymNavi の DDE と ACE による xls 読取（Windows でのみ確認可能）。
 
 次のステップ: Windows で `start.bat --only SIKAHIKINOW` の PoC、`tools/accdb_to_sqlite.py --accdb` で現行 accdb との突き合わせ。
+
+### 18-2. 追加回答と設定タブ（2026-09-28）
+
+- 参照側は「いろいろなツール」→ Python は sqlite3 直読み。Excel/VBA/Access は ACE で SQLite を読めないため、SQLite ODBC ドライバか、CSV 併出力（設定タブ、既定 cp932）で対応。
+- 空値は空文字（既定のまま）。RNE 名は仮名で OK。
+- ツールに「実行」「設定」タブを追加（`app/gui.py`、`Start.vbs` は `--gui` で起動）。設定タブは出力先・参照先・RNE 一覧・認証を編集し、`config/*.json` と `%LOCALAPPDATA%` の credentials.json に保存する（`app/config_store.py`、テスト付き）。
+- 検証: 単体テスト 13 件成功。仮想ディスプレイ上で GUI の設定保存と実行（sqlite3 + csv の配布）を確認。

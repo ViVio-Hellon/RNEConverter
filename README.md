@@ -60,14 +60,27 @@ RNEConverter/
 
 ## 実行
 
-- 通常: `Start.vbs` をダブルクリック。
-- 診断: `start.bat`（コンソールが残る）。`--only SIKAHIKINOW` で 1 本だけ、`--extract-mode tsv_dir` で SymNavi なしに `rne/<output>.tsv` から変換。
+- 通常: `Start.vbs` をダブルクリック → 「実行」タブと「設定」タブのある画面が開く（`start_app.py --gui`）。
+  - 実行タブ: 現在の出力先・参照先の要約、実行ボタン、進捗、ログ。
+  - 設定タブ: 出力先（配布先フォルダ、テーブル名、空値、再試行、CSV 併出力）／参照先（RNE フォルダ、抽出方式、SymNavi.exe、サーバー名、cscript）／RNE 一覧（追加・編集・削除・有効切替）／認証（ID・パスワード）。保存すると `config/settings.json`・`config/rne_list.json`・`%LOCALAPPDATA%\RNEConverter\config\credentials.json` に書き込み、設定を検証する。
+- 診断: `start.bat`（コンソールが残る）。`--only SIKAHIKINOW` で 1 本だけ、`--extract-mode tsv_dir` で SymNavi なしに `rne/<output>.tsv` から変換、`--ui` で画面なしに即実行して進捗窓だけ表示。
 - 終了コード: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は `%LOCALAPPDATA%\RNEConverter\logs\` と `runtime\last_run.json`。
 
 ## 出力
 
 配布先に `<output>.sqlite3` ができます。テーブル名は `仕掛`（`rne_list.json` の `table_name` で変更可）。
 `_meta` テーブルに生成時刻・元 RNE・行数・列型を記録します。読む側は `app/store/reader.py` の `read_all` / `read_meta` を参照してください（読み取り専用で開き、すぐ閉じる）。
+
+### 読む側のツール別の注意
+
+| 読む側 | SQLite の読み方 |
+|---|---|
+| Python | 標準の `sqlite3`。`app/store/reader.py` をそのまま使える |
+| Excel / VBA / Access | ACE では SQLite を読めない。SQLite ODBC ドライバを入れるか、設定タブの「CSV も一緒に配布する」を有効にして `<出力名>.csv`（既定 cp932）を読む |
+| Power Query / BI ツール | ODBC ドライバ経由、または CSV |
+| 他の Python ツール | `sqlite3` で直接。`_meta.generated_at` で鮮度を確認 |
+
+CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。
 
 ## 既存 accdb からの移行・検証
 
