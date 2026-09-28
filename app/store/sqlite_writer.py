@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence
 
+from .uri import to_uri
+
 log = logging.getLogger(__name__)
 
 META_TABLE = "_meta"
@@ -96,7 +98,7 @@ def build_database(db_path: Path, table: str, columns: Sequence[str], types: Dic
 
 
 def verify_database(db_path: Path, table: str) -> int:
-    conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=10)
+    conn = sqlite3.connect(to_uri(Path(db_path), "mode=ro"), uri=True, timeout=10)
     try:
         ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":

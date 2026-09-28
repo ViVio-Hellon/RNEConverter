@@ -15,7 +15,7 @@ from pathlib import Path
 
 def setup_logging(log_dir: Path, name: str = "rneconverter", level: int = logging.INFO) -> logging.Logger:
     log_dir.mkdir(parents=True, exist_ok=True)
-    logfile = log_dir / f"{name}_{datetime.now():%Y%m%d}.log"
+    logfile = log_dir / f"{name}.log"
 
     root = logging.getLogger()
     root.setLevel(level)
@@ -24,7 +24,9 @@ def setup_logging(log_dir: Path, name: str = "rneconverter", level: int = loggin
 
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
 
-    fh = logging.handlers.RotatingFileHandler(logfile, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8")
+    # 画面を開いたまま日付が変わっても、その日のファイルに切り替わる（保持 14 日）
+    fh = logging.handlers.TimedRotatingFileHandler(logfile, when="midnight", backupCount=14, encoding="utf-8")
+    fh.suffix = "%Y%m%d"
     fh.setFormatter(fmt)
     root.addHandler(fh)
 

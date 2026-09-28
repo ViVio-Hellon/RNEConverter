@@ -18,6 +18,7 @@ import argparse
 import json
 import logging
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +27,7 @@ from typing import Dict, List, Optional
 from . import __version__
 from .backup import run_backups
 from .config import ConfigError, Settings, load_settings
-from .extract.symnavi import ExtractError, Extractor, SymNaviExtractor, TsvDirExtractor, VbsRunner
+from .extract.symnavi import ExtractError, Extractor, SymNaviExtractor, TsvDirExtractor, VbsRunner, kill_children
 from .locking import LocalLock, LockHeld, ShareLock
 from .logsetup import setup_logging
 from .paths import AppPaths
@@ -145,8 +146,13 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
             "seconds": round(time.time() - t0, 1), "status": "ok"}
 
 
+class Cancelled(Exception):
+    pass
+
+
 def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[List[str]] = None,
-            mode_override: Optional[str] = None) -> int:
+            mode_override: Optional[str] = None, cancel: Optional[threading.Event] = None) -> int:
+    """cancel がセットされたら、次の RNE に進む前に止める（処理中の RNE は子プロセスを止めて失敗扱い）。"""
     started = datetime.now()
     results: List[Dict[str, object]] = []
     errors: List[str] = []
@@ -167,6 +173,11 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
     for entry in targets:
         reporter.item(entry.output, "waiting", entry.rne)
     for i, entry in enumerate(targets, 1):
+        if cancel is not None and cancel.is_set():
+            for rest in targets[i - 1:]:
+                reporter.item(rest.output, "error", "中断")
+            errors.append("利用者が中断しました")
+            break
         reporter.step(i - 1, len(targets), f"{entry.output} ({entry.rne})")
         t_start = time.time()
         try:
@@ -181,6 +192,8 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
         reporter.step(i, len(targets), f"{entry.output} 完了")
     reporter.progress(100.0, 100.0, "すべての処理が終わりました")
 
+    if cancel is not None and cancel.is_set():
+        kill_children()
     record = {
         "started": started.isoformat(timespec="seconds"),
         "finished": datetime.now().isoformat(timespec="seconds"),

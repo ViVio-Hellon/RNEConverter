@@ -26,6 +26,38 @@ log = logging.getLogger(__name__)
 
 VBS_DIR = Path(__file__).resolve().parent / "vbs"
 
+# 実行中の子プロセス（SymNavi / cscript）。窓を閉じられた・中断されたときに必ず終了させる
+_children: "set[subprocess.Popen]" = set()
+
+
+def _register(proc: subprocess.Popen) -> subprocess.Popen:
+    _children.add(proc)
+    return proc
+
+
+def _unregister(proc: subprocess.Popen) -> None:
+    _children.discard(proc)
+
+
+def kill_children() -> int:
+    """残っている子プロセスをすべて終了させる。戻り値は終了させた数。"""
+    n = 0
+    for proc in list(_children):
+        if proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+                n += 1
+            except Exception:  # noqa: BLE001
+                pass
+        _children.discard(proc)
+    return n
+
+
+import atexit  # noqa: E402
+
+atexit.register(kill_children)
+
 
 class ExtractError(Exception):
     pass
@@ -48,7 +80,7 @@ class VbsRunner:
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         lines: List[str] = []
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=creation)
+            proc = _register(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=creation))
         except FileNotFoundError as e:
             raise ExtractError(f"cscript が見つかりません: {cscript}") from e
         deadline = time.time() + self.cfg.timeout_sec
@@ -70,6 +102,7 @@ class VbsRunner:
             raise ExtractError(f"VBScript がタイムアウトしました ({self.cfg.timeout_sec}s): {script.name}") from e
         finally:
             proc.stdout.close()
+            _unregister(proc)
         out = "\n".join(lines)
         if rc != 0:
             raise ExtractError(f"VBScript が失敗しました ({script.name} rc={rc}): {out.strip()[-500:]}")
@@ -114,7 +147,7 @@ class SymNaviExtractor(Extractor):
             si = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # type: ignore[attr-defined]
             si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
-        return subprocess.Popen(cmd, startupinfo=si)
+        return _register(subprocess.Popen(cmd, startupinfo=si))
 
     def _stop(self, proc: Optional[subprocess.Popen]) -> None:
         if proc is None:
@@ -126,6 +159,7 @@ class SymNaviExtractor(Extractor):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+        _unregister(proc)
         log.info("SymNavi 終了 rc=%s", proc.returncode)
         # SymNavi が別プロセス（Navigator クライアント）を残す場合に備えて名前でも終了する
         if sys.platform == "win32" and self.cfg.process_name:

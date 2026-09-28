@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from . import config_store
 from .config import ConfigError, Settings, load_settings
+from .locking import LocalLock, LockHeld
 from .paths import AppPaths
 from .progress import Reporter
 
@@ -116,6 +117,8 @@ class App(tk.Tk):
         self.minsize(720, 520)
         self.q: "queue.Queue[tuple]" = queue.Queue()
         self.running = False
+        self.cancel = threading.Event()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.settings: Optional[Settings] = None
         self.rne_entries: List[Dict[str, Any]] = []
 
@@ -179,13 +182,27 @@ class App(tk.Tk):
             self.v_summary.set(f"設定エラー（設定タブで修正してください）:\n{e}")
         self._load_settings_into_form()
 
+    LOG_MAX_LINES = 2000
+
+    def on_close(self) -> None:
+        if self.running:
+            if not messagebox.askyesno("実行中", "処理を実行中です。中断して閉じますか？\n（SymNavi と cscript は終了させます。配布済みのファイルはそのまま残ります）", parent=self):
+                return
+            self.cancel.set()
+            from .extract.symnavi import kill_children
+            kill_children()
+        self.destroy()
+
     def start_run(self) -> None:
         if self.running:
             return
+        # 窓を開いたまま放置している間に設定が変わっていても、実行時の設定を使う
+        self.reload_settings()
         if self.settings is None:
             messagebox.showerror("設定エラー", "設定に誤りがあります。設定タブを確認してください。")
             return
         self.running = True
+        self.cancel.clear()
         self.btn_run["state"] = "disabled"
         self.bar["value"] = 0
         self.bar2["value"] = 0
@@ -202,7 +219,7 @@ class App(tk.Tk):
             from .main import run_job
             try:
                 with LocalLock(self.paths.runtime):
-                    rc = run_job(s, self.paths, GuiReporter(self.q))
+                    rc = run_job(s, self.paths, GuiReporter(self.q), cancel=self.cancel)
             except LockHeld as e:
                 self.q.put(("fail", str(e)))
                 rc = 3
@@ -247,6 +264,10 @@ class App(tk.Tk):
     def _append_log(self, line: str) -> None:
         self.txt["state"] = "normal"
         self.txt.insert("end", line + "\n")
+        # 長時間開いたままでもメモリを食い続けないように、古い行を捨てる
+        excess = int(self.txt.index("end-1c").split(".")[0]) - self.LOG_MAX_LINES
+        if excess > 0:
+            self.txt.delete("1.0", f"{excess + 1}.0")
         self.txt.see("end")
         self.txt["state"] = "disabled"
 
@@ -515,6 +536,16 @@ class App(tk.Tk):
 
 
 def run_gui(app_root: Path, paths: AppPaths) -> int:
-    app = App(app_root, paths)
-    app.mainloop()
-    return 0
+    """窓は 1 つだけ。2 つ目は案内を出して終わる（実行の重複は別途 app.lock で防ぐ）。"""
+    try:
+        with LocalLock(paths.runtime, name="gui.lock"):
+            app = App(app_root, paths)
+            app.mainloop()
+            return 0
+    except LockHeld as e:
+        log.warning("%s", e)
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo("RNE Converter", f"すでに画面が開いています。そちらを使ってください。\n\n{e}")
+        root.destroy()
+        return 3

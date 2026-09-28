@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
+from .uri import to_uri
+
 log = logging.getLogger(__name__)
 
 
@@ -26,7 +28,7 @@ def connect_readonly(db_path, immutable: bool = True, timeout_sec: float = 30.0)
     p = Path(db_path)
     if not p.exists():
         raise FileNotFoundError(str(p))
-    uri = f"file:{p.as_posix()}?mode=ro" + ("&immutable=1" if immutable else "")
+    uri = to_uri(p, "mode=ro" + ("&immutable=1" if immutable else ""))
     conn = sqlite3.connect(uri, uri=True, timeout=timeout_sec)
     conn.row_factory = sqlite3.Row
     return conn
