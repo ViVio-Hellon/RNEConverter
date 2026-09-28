@@ -1,0 +1,430 @@
+# RNEConverter 現行VBA解析
+
+- 解析日: 2026-09-27
+- 対象: VBA エクスポート `Private_Sub_Workbook_Open.txt`（1,398 行・63 プロシージャ・7 モジュール相当）、RNE 定義ファイル 1 本（Shift-JIS）、汎用 Web アプリ作成基盤仕様書
+- 位置づけ: 実装前の棚卸し。移行方針の決定に必要な論点と確認事項をまとめる。
+
+> 提供された txt はモジュールを連結したエクスポートで、モジュール名・シート名・フォーム定義は含まれていない。モジュール境界は `Option Explicit` の位置から復元し、名前は役割から仮に付けた。Sh1 / Ms1 / Ms2 のレイアウトはコードの参照セルから逆算した推定。
+
+## 1. このVBAは何をしているシステムか
+
+ホストDB（サーバー `NlmFaNgyNavd`）の仕掛データを、ホスト照会ツール SymNavi（SymfoNavi）を DDE で遠隔操作して抜き出し、共有フォルダ上の Access ファイル（仕掛.accdb）を毎回まるごと作り直す無人バッチ。画面操作はなく、ブックを開くこと自体がトリガー。
+
+1. 起動判定: ブックを開いた時、前回実行から 1 時間超なら 10 秒後に自動実行を予約（`Workbook_Open` → `Application.OnTime`）。
+2. バックアップ: マスタシート Ms1 に登録されたファイルを、90KB 以上のものだけ指定フォルダへ上書きコピー。
+3. RNE 変換: マスタシート Ms2 の行ごとに、SymNavi.exe を起動 → DDE で RNE を開かせ → BIFF 形式の .xls に保存させ → Excel で開いて配列化 → ADOX/ADO で仕掛.accdb を削除して作り直し全行投入（または Excel ブックとして保存）。
+4. 終了: 実行日時をシートに書き、自分を保存して Excel を終了。
+
+| 項目 | 内容 |
+|---|---|
+| 種別 | 無人 ETL バッチ（UF1 で進捗表示のみ） |
+| トリガー | Workbook_Open + OnTime（1 時間ガード、10 秒遅延） |
+| データ源 | ホストDB `NlmFaNgyNavd`、ビュー `NLM.VIEW_HK1_JYOYO / JYUCYU / BASE`（SymNavi 経由） |
+| 出力 | 仕掛.accdb のテーブル「仕掛」（全列テキスト、毎回ファイルごと再作成） |
+| 出力先（コメント例） | `\\nlmsrvngy03\Read\【New】仕掛\台帳` |
+| 外部依存 | SymNavi.exe（DDE）、ACE OLEDB 12.0、ADOX、Word.Application、WSH、FSO |
+| 提供コード | 63 プロシージャ。主フローで使うのは 15 本。42 本は同梱の共通ライブラリで未使用 |
+| 未提供 | シート Sh1/Ms1/Ms2、フォーム UF1/UFProg/TF、クラス StringBuilder、関数 5 本 |
+
+## 2. 構成（現行）
+
+```
+タスクスケジューラ/利用者 ──開く──▶ Excel RNEConverter.xlsm (Sh1/Ms1/Ms2, VBA)
+                                        │
+        ┌── Shell + DDE [Open][Save][Close] ──▶ SymNavi.exe (C:\NAVICL\bin) ◀──▶ ホストDB NlmFaNgyNavd
+        │                                             │ [Save(...,"BIFF")]
+        │   ◀── Workbooks.Open → Page1 配列化 → Kill ── TempYYMMDD.xls
+        │
+        ├── ADOX/ADO (ACE 12.0) 削除→作成→AddNew ──▶ 仕掛.accdb (\\nlmsrvngy03\...\台帳) ──参照──▶ 参照側ツール（コード外）
+        │
+        └── FileCopy (90KB 以上・上書き) ──▶ バックアップ先フォルダ (Ms1!E)
+```
+
+移行で形を変えるのは 2 点。SymNavi との DDE 連携は Python 標準ライブラリでは直接扱えない。仕掛.accdb は SQLite に置き換わる対象で、参照側ツールが誰かで配置方式が決まる。
+
+## 3. モジュール構成
+
+| # | 仮の名称 | 行範囲 | 内容 | 主フローでの使用 |
+|---|---|---|---|---|
+| M0 | ThisWorkbook | 1–10 | Workbook_Open。1 時間ガードと OnTime 予約 | 使用 |
+| M1 | シート・範囲ユーティリティ | 13–149 | 最終行/列、シート存在確認、配列化、罫線など 13 本 | UR / UC / EmptyRangeJudge |
+| M2 | 汎用ユーティリティ（Option Private Module） | 151–420 | MsgBox 定数 Enum、Win32 API 宣言、進捗バー、フィルタ、WMI、バックアップ等 | BuckUpFile |
+| M3 | ファイル操作 | 421–572 | FSO パス確認、CSV 出力、ファイル列挙、ブック開閉、会計半期ファイル名 13 本 | PathCheck / GetFileSystemType |
+| M4 | ADO/Access アクセス層（Option Private Module） | 573–1166 | ACE 接続文字列、ADO 定数、読取（ページング）、登録/更新/削除、ADOX DB 作成、一括投入 12 本 | ExpAccdb / fldAccdb / AddAccdb / tgtFileDelete |
+| M5 | SymNavi 連携 | 1167–1281 | `データ作成` 1 本 | 使用（中核） |
+| M6 | 起動制御・メイン | 1283–1398 | `起動開始`、予約解除、パス置換、進捗表示 7 本 | 使用 |
+
+- クラスモジュール: `StringBuilder`（adoSQL 内で使用。定義未提供。主フロー外）
+- UserForm: `UF1`（L1）、`UFProg`（未使用）、`TF`（SB1 / ListView1 / PAGE / Cnt。adoRead の引数。accdb 閲覧画面の名残）
+- シートモジュール: イベントコードなし。`Sh1` `Ms1` `Ms2` は CodeName 参照
+- 他ブック依存: 主フローにはなし。`他ブックマクロ起動終了` は定義のみ
+
+## 4. プロシージャ一覧
+
+凡例: 主 = 主フローで実行、補 = 他プロシージャから参照、未 = どこからも呼ばれない
+
+| M | プロシージャ | 種別 | 可視性 | 役割 | 使用 |
+|---|---|---|---|---|---|
+| M0 | Workbook_Open | Sub | Private | Sh1!C2 との差が 1 時間超なら C2 に「現在+10 秒」を書き OnTime で 起動開始 を予約 | 主 |
+| M1 | EmptyRangeJudge | Sub | Public | 範囲が空なら MsgBox 後 `End` | 主 |
+| M1 | UR | Function | Public | 最終行 | 主 |
+| M1 | UC | Function | Public | 最終列 | 主 |
+| M1 | UseWs | Function | Public | シート全体を配列に | 補 |
+| M1 | GetDimension | Function | Public | 配列の次元数 | 未 |
+| M1 | ShCK | Function | Private | シート既定値（IsMissing が機能しない） | 未 |
+| M1 | WsCheck | Function | Public | シート存在確認 | 未 |
+| M1 | WsFuzzyCK | Function | Public | 部分一致でシート名 | 未 |
+| M1 | RefleshWs | Function | Public | シートをクリア/追加 | 未 |
+| M1 | WsDel | Sub | Public | シート削除 | 未 |
+| M1 | CellColorChange | Sub | Public | セル背景色 | 未 |
+| M1 | ReRange | Function | Public | 範囲のオフセット・縮小 | 未 |
+| M1 | GetLineRange | Function | Public | 1 行分の範囲 | 未 |
+| M2 | InfoType (Enum) | Enum | Public | MsgBox 定数の再定義 | 未 |
+| M2 | GetCursorPos / POINTAPI | API 宣言 | Private | マウス座標 | 未 |
+| M2 | NetWorkID | Function | Public | ログオン名 | 未 |
+| M2 | NowTime | Function | Public | 分単位の現在時刻 | 未 |
+| M2 | PupUpMsg | Sub | Public | 自動で閉じるポップアップ | 未 |
+| M2 | IsArrayEx | Function | Public | 配列判定 | 未 |
+| M2 | StatusBar | Sub | Public | UFProg 進捗バー | 未 |
+| M2 | ConvStr | Function | Public | 「;」連結 | 未 |
+| M2 | CloseForm | Sub | Public | 全 UserForm を Unload | 未 |
+| M2 | RemoveFilter | Sub | Public | オートフィルタ解除 | 未 |
+| M2 | ResetAutoFilter | Sub | Public | オートフィルタ再設定 | 未 |
+| M2 | DrawLine | Sub | Public | 罫線 | 未 |
+| M2 | LineProperty | Sub | Public | 罫線書式 | 未 |
+| M2 | FormatProperty | Sub | Public | セル書式 | 未 |
+| M2 | Isx64 | Function | Public | OS 64bit 判定（WMI） | 未 |
+| M2 | IsROF | Function | Public | フォルダ書込可否 | 未 |
+| M2 | trimNBSP | Function | Public | NBSP 除去 | 未 |
+| M2 | BuckUpFile | Sub | Public | 90,000 バイト以上なら上書きコピー | 主 |
+| M3 | PathCheck | Function | Public | 存在確認（FSO） | 主 |
+| M3 | GetFileSystemType | Function | Public | 1:ファイル 2:フォルダ 3:なし | 主 |
+| M3 | GetFileName | Function | Public | パスからファイル名 | 補 |
+| M3 | GetFileInfo | Function | Public | 更新日時 | 未 |
+| M3 | ExpCSV | Sub | Public | CSV/TSV 出力 | 未 |
+| M3 | ParentDirPath | Function | Public | 親フォルダ | 未 |
+| M3 | FileNameIndex | Function | Public | ファイル名一覧 | 未 |
+| M3 | FileCopyFunc | Sub | Public | 確認付きコピー | 未 |
+| M3 | OwnBuckUp | Sub | Public | 自ブックのコピー | 未 |
+| M3 | CreateFileName | Function | Public | 会計半期ファイル名 | 未 |
+| M3 | IsBookOpen | Function | Public | ブックが開いているか | 補 |
+| M3 | xlsFileOpenWb | Function | Public | 読取専用で開く | 未 |
+| M3 | xlsFileClose | Sub | Public | ブックを閉じる | 未 |
+| M4 | adoRead | Function | Public | accdb をページ単位で ListView 表示 | 未 |
+| M4 | adoSQL | Sub | Public | 先頭列キーで ADDNEW/UPDATE/DELETE | 未 |
+| M4 | adoExe | Sub | Public | 任意 SQL 実行 | 補 |
+| M4 | TxtToAccdb | Sub | Public | テキスト→accdb（未提供関数依存） | 未 |
+| M4 | XlsToAccdb | Sub | Public | Excel→accdb（未提供関数依存） | 未 |
+| M4 | OpenXlsWs | Function | Private | 指定ブックのシートを配列化 | 補 |
+| M4 | fldAccdb | Sub | Public | ADOX で DB 新規作成、全列 adVarWChar のテーブル作成 | 主 |
+| M4 | AddAccdb | Sub | Public | 2 行目以降を AddNew（1 トランザクション、全値 CStr） | 主 |
+| M4 | getFldColArr | Function | Public | 列名一覧 | 未 |
+| M4 | ExpAccdb | Sub | Public | 削除 → fldAccdb → AddAccdb | 主 |
+| M4 | tgtTableDelete | Sub | Public | DELETE * FROM | 未 |
+| M4 | tgtFileDelete | Sub | Public | あれば削除 | 主 |
+| M5 | データ作成 | Sub | Public | SymNavi 起動 → DDE → Temp.xls → 配列 → 終了 → accdb/Excel 出力 | 主 |
+| M6 | 起動予約解除 | Sub | Public | OnTime 取消（手動） | 手動 |
+| M6 | myDateAdd | Function | Public | ワークシート関数 | 未 |
+| M6 | accesspathcheck | Function | Private | "ThisWorkbook.Path" を実パスに置換 | 主 |
+| M6 | 起動開始 | Sub | Public | メイン | 主 |
+| M6 | CautionJPG | Function | Public | 画像を開く | 未 |
+| M6 | 他ブックマクロ起動終了 | Sub | Private | 他ブックのマクロ実行 | 未 |
+| M6 | UFDisplay | Sub | Public | UF1.L1 更新 | 主 |
+
+## 5. 外部依存と未提供要素
+
+| 依存先 | 使い方 | 使用箇所 | Python 移行での扱い |
+|---|---|---|---|
+| `C:\NAVICL\bin\SymNavi.exe` | Shell 起動、引数 `-d -u"ID","PASS","NlmFaNgyNavd"` | データ作成 | subprocess で起動可。DDE が課題 |
+| DDE "SymNavi"/"Macro" | `[Open]` `[Save "BIFF"]` `[Close]`。成否判定なし | データ作成 | 標準ライブラリ不可。VBScript も不可。Excel COM 経由か CLI 代替の調査 |
+| ホストDB `NlmFaNgyNavd` | SymNavi が RNE に従い照会 | RNE | 変更なし |
+| Microsoft.ACE.OLEDB.12.0（ADODB/ADOX） | accdb 作成・投入 | M4 | SQLite 出力なら不要。xls 読取に転用可 |
+| Word.Application | Tasks から "Navigator クライアント" を Close | データ作成 | taskkill / PID で置換 |
+| Excel 本体 | BIFF 読込、新規ブック保存、DDE クライアント | データ作成 | xls 読取の代替が必要 |
+| WScript.Shell / Network / WMI | Popup、ユーザー名、OS ビット数 | M2（未使用） | 不要 |
+| Scripting.FileSystemObject | 存在確認・削除 | M3, M4 | os / pathlib / shutil |
+
+未提供（受領または確認が必要）:
+
+- シート: `Sh1`（C2 最終実行日時、C9 ID、C10 PASS）、`Ms1`（バックアップマスタ A〜E。TxtToAccdb は 1〜5 行目を別用途で読む）、`Ms2`（RNE マスタ A〜F）
+- フォーム・クラス: `UF1`、`UFProg`、`TF`、`StringBuilder`
+- 定義のない関数: `GetOneDimData`、`ConvDataExt`、`xlsFileOpen`、`CreateField`、`CreateList`（いずれも主フロー外。実ブックには別モジュールがあるはず）
+- 入出力ファイル: RNE（xlsm と同一フォルダ限定）、TempYYMMDD.xls、出力 accdb/Excel、バックアップ元・先
+
+## 6. 入力データ
+
+### Sh1
+
+| セル | 内容 | 備考 |
+|---|---|---|
+| C2 | 最終実行日時 | Workbook_Open で予約時刻に書換 → 完了時に完了時刻。失敗時は予約時刻のまま |
+| C9 | SymNavi ログイン ID | 平文 |
+| C10 | SymNavi パスワード | 平文 |
+
+### Ms1（バックアップマスタ）
+
+| 列 | 内容 | 使われ方 |
+|---|---|---|
+| A | 未使用（最終行判定の基準列） | `UR(Ms1, 1)` |
+| B | 有効フラグ | `"有効"` 完全一致 |
+| C | 元フォルダ | "ThisWorkbook.Path" を実パスに置換 |
+| D | ファイル名 | |
+| E | コピー先フォルダ | 同上の置換あり |
+
+### Ms2（RNE マスタ）
+
+| 列 | 内容 | 使われ方 |
+|---|---|---|
+| A | 未使用（最終行判定の基準列） | `UR(Ms2, 1)` |
+| B | 有効フラグ | `"有効"` 完全一致 |
+| C | RNE ファイル名 | 置換後さらに xlsm フォルダが前置される（ファイル名のみ指定可） |
+| D | 作成ファイル名（拡張子なし） | |
+| E | 出力形式 = 拡張子 | `accdb` なら Access、他は Excel ブック |
+| F | 保存先フォルダ（UNC） | 到達不能ならスキップ |
+
+### RNE ファイル
+
+- 接続先: `NlmFaNgyNavd`。保存者: 橋本 和彦。保存日時: 2024-09-10 10:01 JST（epoch 1725930119）。版 5.00
+- 管理ポイント（キー）: ﾛｯﾄ番号（`NLM.VIEW_HK1_BASE` / `JVRX0H.ﾛｯﾄ番号`）
+- 抽出条件セクション（LCT/LWT）は空 → 全件抽出と推定
+
+| # | 項目名 | 取得元ビュー | 実体 | 型コード | 桁 | 備考 |
+|---|---|---|---|---|---|---|
+| 1 | 検査番号 | NLM.VIEW_HK1_JYOYO | JVRX0H | 259（文字） | 10 | |
+| 2 | 引当番号 | NLM.VIEW_HK1_JYOYO | JVRX0H | 259 | 10 | |
+| 3 | 受注番号 | NLM.VIEW_HK1_JYOYO | JVRX0H | 259 | 10 | |
+| 4 | 出荷日 | NLM.VIEW_HK1_JYOYO | JVRX0H | 259 | 19 | 日時文字列と推定 |
+| 5 | 受注_納入先ｺｰﾄﾞ | NLM.VIEW_HK1_JYUCYU | JVRX0J | 259 | 8 | |
+| 6 | 受注_取引先ｺｰﾄﾞ | NLM.VIEW_HK1_JYUCYU | JVRX0J | 259 | 8 | |
+| 7 | 受注_納入先名称 | NLM.VIEW_HK1_JYUCYU | JVRX0J | 259 | 30 | |
+| 8 | 受注_取引先名称 | NLM.VIEW_HK1_JYUCYU | JVRX0J | 259 | 30 | |
+| 9 | 引当数量 | NLM.VIEW_HK1_JYOYO | JVRX0H | 257（数値） | 14 (小数 1) | 唯一の小数値 |
+| 10 | 引当調整NO | NLM.VIEW_HK1_JYOYO | JVRX0H | 257 | 10 | 先頭ゼロに注意 |
+| 11 | 引当ﾌｧｲﾙ登録年月日時分秒 | NLM.VIEW_HK1_JYOYO | JVRX0H | 259 | 19 | 日時文字列と推定 |
+| 12 | ﾛｯﾄ番号 | NLM.VIEW_HK1_BASE | JVRX0H | 管理ポイント | 30 | 表示列としても定義 |
+
+実際の列順は SymNavi が書き出す Page1 シートの 1 行目で決まり、VBA はそれをそのまま列名にする。
+
+## 7. 処理フロー
+
+1. **Workbook_Open**: `DateDiff("h", Sh1!C2, Now) > 1` なら C2 に「現在+10 秒」を書き、`起動開始` を OnTime 予約。1 時間以内なら何もしない。`起動予約解除` で手動取消可。
+2. **起動開始**: DisplayAlerts=False、Visible=False。自分以外の全ブックを保存せずに閉じる。UF1 をモードレス表示。
+3. **バックアップループ（Ms1）**: B="有効" の行のみ。元フォルダ存在かつ 90,000 バイト以上なら FileCopy 上書き。コピー失敗は無視。元ファイルが無いと FileLen で例外 → 全体停止。
+4. **RNE ループ（Ms2）→ データ作成**:
+   - RNE パス = xlsm フォルダ + C 列。存在しなければ無通知でスキップ。
+   - Shell で SymNavi を最小化起動。待機なしで `DDEInitiate("SymNavi","Macro")`。
+   - `[Open(RNE)]` → `[Save(TempYYMMDD.xls,"BIFF")]` → `[Close()]` → DDETerminate。成否判定なし。
+   - Temp.xls を開き Page1 を配列 Symfo に格納 → 閉じて Kill。
+   - Word.Application.Tasks から "Navigator クライアント" を Close → Word Quit。
+   - 出力ファイルが既にあれば Kill。
+   - 保存先到達可: E="accdb" → `ExpAccdb(Symfo, "仕掛", 名前.accdb, 保存先)`。それ以外 → 新規ブックに貼付して保存。到達不可 → Debug.Print のみ。
+5. **ExpAccdb**: tgtFileDelete → fldAccdb（ADOX で新規 DB、全列テキストのテーブル「仕掛」）→ AddAccdb（AddNew で全行、1 トランザクション）。
+6. **終了**: Sh1!C2 = 完了時刻。UF1 閉じ、ThisWorkbook.Save、Excel 再表示、Application.Quit。
+7. **エラー時（MyError）**: UF1 閉じ、Excel 表示、MsgBox（処理数 i。RNE ループでは k が正）。Quit も Save もされない。C2 は予約時刻のまま。
+
+## 8. 判定ロジック
+
+| 判定 | 条件 | 真 | 偽 | 場所 |
+|---|---|---|---|---|
+| 自動起動 | `DateDiff("h", Sh1!C2, Now) > 1` | 10 秒後に予約 | 何もしない | Workbook_Open |
+| 処理対象行 | B 列 = "有効" | 処理 | スキップ | 起動開始 |
+| RNE 存在 | PathCheck(xlsm フォルダ\RNE) | 続行 | 無通知スキップ | データ作成 |
+| 出力形式 | E 列 = "accdb" | Access | Excel ブック | データ作成 |
+| 保存先到達 | PathCheck(SavePath) | 出力 | Debug.Print のみ | データ作成 |
+| 既存出力 | PathCheck(SaveFilePath) | Kill | そのまま | データ作成 |
+| バックアップ | 元フォルダ存在 かつ FileLen ≥ 90000 | コピー | スキップ | BuckUpFile |
+| 空シート | CountA = 0 | MsgBox → End | 続行 | EmptyRangeJudge |
+| 予約解除 | StatusBar <> False | OnTime 取消 | 何もしない | 起動予約解除 |
+| DB 既存 | Err = -2147217897 | メッセージのみ | 汎用エラー + Rollback | fldAccdb |
+
+業務的な判定（数量・日付・区分による分岐）は存在しない。データの意味づけは RNE（ホスト側ビュー）と参照側ツールにある。
+
+## 9. 出力・印刷・帳票
+
+| 出力 | 場所 | 形式 | 更新方式 |
+|---|---|---|---|
+| 仕掛.accdb テーブル「仕掛」 | Ms2!F | 列 = Page1 の 1 行目、全列 短いテキスト、値は CStr | ファイル削除 → 新規作成 → 全件投入 |
+| Excel ブック | 同上 | 新規ブックに配列を貼付 | 既存を Kill してから保存 |
+| バックアップ | Ms1!E | 同名 | 上書き |
+| 実行記録 | Sh1!C2 | `YYYY/MM/DD hh:mm:ss` | 上書き・ブック保存 |
+| ログ | なし | Debug.Print と MsgBox | — |
+
+印刷・ラベル・帳票は存在しない。DrawLine / FormatProperty / ExpCSV は未使用。
+
+型の注意: ホスト → SymNavi → BIFF → Excel セル → CStr → Access テキストと 2 回解釈される。日時文字列がロケール書式に変わる、数値の先頭ゼロが落ちる可能性がある。
+
+## 10. エラー処理
+
+| プロシージャ | ハンドラ | 挙動 | 問題 |
+|---|---|---|---|
+| Workbook_Open | なし | C2 が日付でなければ CDate で実行時エラー | 初回・空欄で自動起動しない |
+| 起動開始 | On Error GoTo MyError | UF1 閉じ、Excel 表示、MsgBox。Quit/Save/C2 更新なし | 無人 PC で停止。DisplayAlerts=False のまま |
+| データ作成 | なし | DDE 失敗、Temp.xls 不在、Kill 失敗が起動開始へ伝播 | SymNavi・Word・Temp.xls 残留。以降の行が処理されない |
+| EmptyRangeJudge | なし | End で全停止 | Excel 非表示のまま残る |
+| BuckUpFile | Resume Next（FileCopy のみ） | コピー失敗は無視 | FileLen はハンドラ外 |
+| fldAccdb | GoTo Catch | DB 既存 → メッセージ。他 → MsgBox + Rollback | BeginTrans なしのローカル接続に Rollback → 二次エラー |
+| AddAccdb | Catch → Rollback | 投入失敗をロールバック | 空の DB ファイルが残る |
+| adoRead | Catch（Open 後） | 3001/3265/3021 → 0 件 | Open 失敗未処理。Exit Function 経路で接続を閉じない |
+| adoSQL / adoExe | Catch → Rollback | 標準的 | SQL 文字列連結 |
+| tgtFileDelete | なし | 使用中ファイル削除失敗（Err 70）が伝播 | 参照側が開いていると全体停止 |
+
+共通して「失敗が記録されない」「前回の出力が残るため参照側は古いデータを読み続ける」構造。
+
+## 11. 設定値・マスタ値・ハードコード
+
+| 分類 | 値 | 場所 | 意味 |
+|---|---|---|---|
+| 起動ガード | 1 時間 | Workbook_Open | 最短実行間隔 |
+| 起動遅延 | 10 秒 | Workbook_Open | 予約解除の猶予 |
+| 最終実行日時 | Sh1!C2 | Workbook_Open / 起動開始 | 状態をブックに保存 |
+| 認証情報 | Sh1!C9 / C10 | データ作成 | 平文。コメントに固定値の痕跡 |
+| SymNavi | `C:\NAVICL\bin\SymNavi.exe`、`-d -u"ID","PASS","SRV"` | データ作成 | |
+| サーバー名 | `NlmFaNgyNavd` | データ作成 / RNE | |
+| DDE | "SymNavi" / "Macro" / [Open] [Save "BIFF"] [Close] | データ作成 | BIFF 固定 → 65,536 行制限 |
+| 一時ファイル | xlsm フォルダ\TempYYMMDD.xls | データ作成 | 同日・複数 PC で同名 |
+| 抽出シート | Page1 | データ作成 | |
+| SymNavi 終了 | Word.Application.Tasks / "Navigator クライアント" | データ作成 | Word 必須 |
+| 出力テーブル | 仕掛 | データ作成 | |
+| 出力先例 | `\\nlmsrvngy03\Read\【New】仕掛\台帳` | コメント | |
+| プロバイダ | Microsoft.ACE.OLEDB.12.0 | M4 | ビット数一致 |
+| 列型 | adVarWChar（全列） | fldAccdb | |
+| 有効フラグ | "有効" | 起動開始 | |
+| 出力形式判定 | "accdb" | データ作成 | |
+| バックアップ閾値 | 90,000 バイト | BuckUpFile | |
+| パス置換 | "ThisWorkbook.Path" | accesspathcheck | |
+| ADO エラー | 3001 / 3265 / 3021 / -2147217897 | adoRead / fldAccdb | |
+| 会計半期 | 4〜9 月 → YY04-YY09、10〜3 月 → YY10-(YY+1)03 | CreateFileName（未使用） | |
+
+## 12. 現行コードの問題点・リスク
+
+| 重要度 | 問題 | 影響 | 移行での扱い |
+|---|---|---|---|
+| 高 | 出力 accdb を毎回削除して再作成 | 参照側が開いていると削除失敗で全体停止。古いファイルが残る | 一時ファイル生成 → 差し替え、または同一 DB 内トランザクション入替 |
+| 高 | 失敗時 MsgBox で停止し Quit しない。C2 は予約時刻に書換済み | Excel 残留。失敗後 1 時間は再実行されない。記録なし | ログ + 終了コード + 多重起動防止 |
+| 高 | ID/PASS をシートに平文保存。コメントに固定値 | 漏洩。リポジトリ履歴に残る | 設定外出し。ソース同梱時はコメント削除 |
+| 高 | 他の全ブックを保存せずに閉じる | 作業中データ消失 | Python 化で解消 |
+| 高 | DDE 成否判定なし。Shell 直後に待機なし | 空の xls を取り込む可能性 | 起動待ち + 出力検証 |
+| 中 | SymNavi 終了に Word を使う | Word 必須 | PID / taskkill |
+| 中 | 全列テキスト、Excel 経由の型変換 | 日付書式、先頭ゼロ | 型を決めて境界で正規化 |
+| 中 | BIFF 固定 | 65,536 行制限 | 規模確認 |
+| 中 | Temp 名が日付のみ、xlsm と同一フォルダ | 衝突、読取専用で失敗 | %LOCALAPPDATA%\work に一意名 |
+| 中 | Ms2!C にさらに xlsm フォルダを前置 | フルパス指定不可 | 設定で可に |
+| 中 | モジュール変数 adoCn 等の共有、fldAccdb の同名ローカル | 再入不可、二次エラー | スコープ内で開閉 |
+| 中 | EmptyRangeJudge の End | Excel 非表示のまま停止 | 例外に |
+| 中 | AddAccdb 失敗時にファイルが残る | 空の accdb 公開 | 差し替え方式で解消 |
+| 低 | エラーメッセージの処理数が i 固定 | 調査が混乱 | ログで解消 |
+| 低 | IsMissing を非 Variant に使用 | 常に False（未使用） | 対象外 |
+| 低 | adoSQL の SQL 連結 | ' で失敗 | 未使用 |
+| 低 | 未使用コード 42 本 | 読解コスト | 対象外 |
+| 低 | Excel/ACE/MSCOMCTL のビット数 | TF が動かない可能性 | Python 化で解消 |
+
+## 13. Access → SQLite で確認すべきこと
+
+| 観点 | 現行（Access + ADO/ACE） | SQLite | 対応 |
+|---|---|---|---|
+| DB 作成 | ADOX（毎回） | `sqlite3.connect` + CREATE TABLE | スキーマを SQL で明示 |
+| 接続 | ACE プロバイダ、ビット数依存 | Python 標準 sqlite3。cscript 不要 | 変換 PC は Python 直結 |
+| 列型 | 全列 adVarWChar | 動的型付け。DATE 型なし | 引当数量 → REAL、日時 → TEXT(ISO 8601)、番号 → TEXT |
+| 識別子 | `[列名]` | `"列名"` | 参照側 SQL 書換 |
+| SQL 方言 | DELETE * FROM、TOP、IIf、Now()、&、* ?、Yes/No | DELETE FROM、LIMIT、CASE/iif()、datetime('now','localtime')、\|\|、% _、0/1 | 参照側クエリの棚卸し |
+| ページング | PageSize / AbsolutePage / Filter | LIMIT OFFSET / WHERE | |
+| トランザクション | BeginTrans / CommitTrans | BEGIN IMMEDIATE … COMMIT。Python は暗黙 BEGIN | 短く 1 トランザクション、executemany |
+| 排他 | レコード/ページ単位、laccdb、複数ユーザー編集前提 | DB ファイル単位、ライター 1 つ | 14 章 |
+| 文字コード | Unicode | UTF-8 | CP932 を境界で decode |
+| Access 特有 | ADOX、GetString、Filter、AbsolutePage、adLockPessimistic、laccdb、リンクテーブル/保存クエリ | なし | 参照側に Access UI があれば移行範囲 |
+| 全置換え | 削除 → 作成 → 投入 | (a) 一時ファイル → 差し替え、(b) BEGIN; DELETE; INSERT; COMMIT | (b) は読み手が中途半端な状態を見ない。(a) は開かれていると差し替え失敗 |
+
+### 長時間放置
+
+現行: バッチのため接続は関数内で開閉、Excel ごと終了する。例外は adoRead（未使用）で、Exit Function 経路で接続をモジュール変数に保持し続ける。失敗時は Excel・SymNavi・Word・Temp.xls が残留する。
+
+移行後の方針:
+
+- 接続を保持しない。処理ごとに connect → close。常駐サーバーが DB を開きっぱなしにすると差し替えとバックアップができない。
+- 古いデータを持たない。起動時に読んだマスタや一覧をメモリに持ち続けず、都度読むか生成時刻（meta テーブル）で失効。画面に生成時刻を表示。
+- セッション切れ・ブラウザ放置: ステートレス設計。二重送信はトークンで防ぐ。ブラウザは定期的に応答確認（基盤 2.9）。
+- メモリ・ハンドル・ロック: 長いトランザクションを持たない。cscript 子プロセスは timeout で回収。残留プロセス確認。一時ファイルは %LOCALAPPDATA% に置き起動時に掃除。
+- 日付変更・マスタ更新: 日付をファイル名に使わない。マスタは更新時刻で再読込。生成時刻と参照時間帯を決め、生成中に読まれない差し替え方式を選ぶ。
+
+## 14. 複数 PC・共有フォルダ運用
+
+SQLite のロック:
+
+- DB ファイル単位。読み手は複数可、書き手は 1 つ。書込中は読み手も待つ（rollback-journal）。
+- 待ち時間は busy_timeout（Python `connect(timeout=)` 既定 5 秒）。超過で `database is locked`。
+- ロックが効いていれば同時更新でデータは消えない。消えるのはアプリの read-modify-write（lost update）。BEGIN IMMEDIATE か version 列の楽観ロックで防ぐ。
+- WAL は同一ホストの共有メモリ前提。ネットワーク共有では不可。
+- SMB 上ではファイルロックが正しく機能しない場合があり、SQLite 公式は破損原因として挙げている。複数 PC から共有上の 1 ファイルに書く構成は避ける。
+
+配置 3 案:
+
+- 案X: ラインPC が共有フォルダの SQLite に直接書く → 非推奨
+- 案A: 変換 PC だけが書き、tmp → rename で完成版を差し替え。ラインPC は `mode=ro&immutable=1` で開いてすぐ閉じる → 現行と同じ用途に推奨
+- 案B: サーバーPC の Python（http.server + sqlite3）が単独で書き、ラインPC はブラウザ → ラインからの入力が必要になった時
+
+| 確認項目 | 実際 | 対策 |
+|---|---|---|
+| database is locked | 書込中または長い読取中に timeout 超過 | timeout 10〜30 秒 + 指数バックオフ再試行。トランザクションを短く |
+| 同時更新の消失 | ロックが効けば起きない。read-modify-write で起きる | BEGIN IMMEDIATE / 楽観ロック |
+| トランザクション | DML で暗黙 BEGIN、commit まで保持 | `with conn:` で囲む。executemany |
+| 書込待ち・リトライ | 順番保証なし | 回数と待ち時間を設定値に。諦めたらログと画面 |
+| 読取中の書込 | 読み手が長いと書き手がタイムアウト | 読取も短く。全件読むなら案A |
+| 共有フォルダの妥当性 | 読取専用・単一ライターなら実用可。複数ライターは非推奨 | 案A。差し替え失敗に備え再試行と世代名 |
+| Access のままが良い場合 | ACE は共有上の複数ユーザー編集前提 | ラインが直接書く要件が残るならその部分は Access（VBScript 経由）を残す |
+
+推奨: 案A。移行期間は accdb と sqlite3 を両方出力。ラインからの入力が要件に入った時点で案B。
+
+## 15. Python 移行の技術制約
+
+| 現行機能 | 標準ライブラリ | 方式 | 要検討 |
+|---|---|---|---|
+| SymNavi 起動 | 可 | subprocess.Popen（PID 保持） | |
+| DDE | 不可 | (1) VBScript → Excel.Application → DDEInitiate/DDEExecute（Excel 必要）(2) SymNavi の CLI/バッチ機能を調査 | 最大の技術リスク。先に PoC |
+| BIFF 読取 | 不可 | (1) VBScript → ADODB + ACE "Excel 8.0;HDR=Yes;IMEX=1" → TSV (2) Excel COM で CSV SaveAs (3) SymNavi が CSV 保存可なら Excel 不要 | IMEX=1 で全列文字列 |
+| SymNavi 終了 | 可 | PID terminate / taskkill | Word 不要 |
+| accdb 作成・投入 | 可（SQLite） | sqlite3 + executemany。Access 併存時のみ VBScript → ADODB/ADOX | 二重出力 |
+| Excel 出力 | 条件付き | CSV なら可。xlsx は Excel COM | 利用者確認 |
+| バックアップ | 可 | os.path.getsize + shutil.copy2 | |
+| 1 時間ガード | 可 | タスクスケジューラ + ロックファイル | Workbook_Open 廃止 |
+| 進捗表示 | 可 | tkinter または loading.html + 状態 API | 監視レベル |
+| 実行記録 | 可 | %LOCALAPPDATA%\<AppId>\runtime + logging | |
+| ID/PASS | 条件付き | ACL を絞った config。必要なら ctypes で DPAPI | 運用方針 |
+| 文字コード | 可 | CP932 想定。VBScript とはファイル経由（ADODB.Stream UTF-8） | |
+| UNC 書込 | 可 | pathlib。到達不能はログ + 終了コード | |
+
+```
+Python (標準ライブラリ)
+  ├─ subprocess ── cscript.exe ── VBScript ── Excel.Application (COM)
+  │                                             ├─ DDEInitiate/DDEExecute → SymNavi.exe → ホストDB
+  │                                             └─ （または ADODB + ACE "Excel 8.0"）→ Temp.xls → TSV
+  ├─ csv ────────── TSV を読み、型を正規化
+  ├─ sqlite3 ────── work/仕掛.tmp.sqlite3 に生成 → 完成後 共有フォルダへ差し替え
+  ├─ shutil ─────── バックアップ（90KB 以上）
+  ├─ logging ────── %LOCALAPPDATA%\RNEConverter\logs
+  └─ tkinter / http.server ── 進捗表示
+```
+
+## 16. 確認事項
+
+1. 参照側: 仕掛.accdb を読んでいるのは何か。読むだけか書き込みもあるか。Access のフォーム・クエリ・リンクテーブルの有無。
+2. Sh1 / Ms1 / Ms2 の実レイアウトとデータ例。TxtToAccdb の Ms1 二重用途。
+3. 未提供モジュール（UF1 / UFProg / TF、StringBuilder、5 関数）の所在。未使用なら対象外でよいか。
+4. 起動方法（タスクスケジューラ/手動）、実行 PC（専用 1 台か共有 xlsm を複数 PC か）、頻度・時間帯。
+5. SymNavi の CLI/バッチ実行機能、BIFF 以外の保存形式、ベンダー資料。
+6. 1 RNE あたりの行数と所要時間。
+7. RNE の条件は全件で正しいか。
+8. Ms2 に accdb 以外の行があるか。利用者。
+9. 引当数量・出荷日・登録日時の型。引当調整NO の先頭ゼロ。
+10. SQLite の配置（案A / 案B）。
+11. 認証情報の運用（共通/個人）。セル格納とコメント固定値の扱い。
+12. バックアップ処理を移行対象に含めるか。
+13. 移行期間の accdb / sqlite3 二重出力。
+14. ネットワーク遮断時の通知・再試行。
+
+## 17. 次のステップ（実装前）
+
+1. 16 章の回答（特に 1・4・5・10）。
+2. 未提供モジュールと実データサンプル（Page1 の xls、仕掛.accdb、Ms1 / Ms2）を受領し、型と列順を確定。
+3. SymNavi 抽出の PoC（VBScript + Excel COM の DDE、または CLI 代替）。
+4. 基盤仕様書に沿って監視レベルとフォルダ構成を決め、空の状態で起動・停止・ログを確認。
+5. app/ 配下に「抽出」「変換」「出力」「配布」を分けて実装。
