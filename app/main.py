@@ -30,7 +30,7 @@ from .extract.symnavi import ExtractError, Extractor, SymNaviExtractor, TsvDirEx
 from .locking import LocalLock, LockHeld, ShareLock
 from .logsetup import setup_logging
 from .paths import AppPaths
-from .progress import ConsoleReporter, Reporter, run_with_ui
+from .progress import ConsoleReporter, ProgressScope, Reporter, run_with_ui
 from .store.publisher import PublishError, publish
 from .store.csv_writer import write_csv
 from .store.sqlite_writer import build_database
@@ -64,20 +64,37 @@ def make_extractor(s: Settings, mode_override: Optional[str] = None) -> Extracto
     return SymNaviExtractor(s.symnavi, s.credentials, VbsRunner(s.cscript))
 
 
-def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter) -> Dict[str, object]:
+def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter,
+                index: int = 0, total: int = 1) -> Dict[str, object]:
     rne_path = Path(entry.rne)
     if not rne_path.is_absolute():
         rne_path = Path(s.extract.rne_dir) / entry.rne
     table = entry.table_name or s.output.table_name
     t0 = time.time()
+    scope = ProgressScope(reporter, index, total, entry.output)
+    last_text = {"t": ""}
 
+    def ext_progress(frac, text):
+        if text:
+            last_text["t"] = text
+        scope.update("extract", frac if frac is not None else scope_frac["extract"], last_text["t"])
+        if frac is not None:
+            scope_frac["extract"] = frac
+
+    scope_frac = {"extract": 0.0}
+    reporter.item(entry.output, "running", "抽出中")
     reporter.stage(f"{entry.output}: SymNavi から抽出中")
-    tsv = extractor.extract(rne_path, entry.output, paths.work)
+    scope.update("extract", 0.0, "開始")
+    tsv = extractor.extract(rne_path, entry.output, paths.work, progress=ext_progress)
 
+    reporter.item(entry.output, "running", "変換中")
     reporter.stage(f"{entry.output}: 変換中")
+    scope.update("convert", 0.1, "TSV を読み込み中")
     columns, raw_rows = read_tsv(tsv)
+    scope.update("convert", 0.5, f"{len(raw_rows):,} 行 × {len(columns)} 列、型を判定中")
     types = infer_types(columns, raw_rows, entry.type_overrides)
     rows = convert_rows(columns, raw_rows, types, s.output.empty_as_null)
+    scope.update("convert", 1.0, "変換完了")
     local_db = paths.work / f"{entry.output}_{datetime.now():%Y%m%dT%H%M%S}.sqlite3"
     meta = {
         "source_rne": rne_path.name,
@@ -85,14 +102,20 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
         "tool_version": __version__,
         "empty_as_null": str(s.output.empty_as_null),
     }
+    reporter.item(entry.output, "running", "SQLite 生成中")
+    reporter.stage(f"{entry.output}: SQLite を生成中")
     count = build_database(local_db, table, columns, types, rows, meta=meta,
-                           key_columns=entry.key_columns, journal_mode=s.output.journal_mode)
+                           key_columns=entry.key_columns, journal_mode=s.output.journal_mode,
+                           progress=lambda frac, text: scope.update("build", frac, text))
 
+    reporter.item(entry.output, "running", "配布中")
     reporter.stage(f"{entry.output}: 共有フォルダへ配布中")
+    scope.update("publish", 0.1, f"{s.output.save_dir} へコピー中")
     with ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
         published = publish(local_db, Path(s.output.save_dir), entry.output,
                             retries=s.output.replace_retries, wait_sec=s.output.replace_wait_sec,
                             keep_versions=s.output.keep_versions)
+    scope.update("publish", 0.7 if s.output.also_write_csv else 1.0, f"配布完了: {published.name}")
     if s.output.also_write_csv:
         reporter.stage(f"{entry.output}: CSV を配布中")
         local_csv = local_db.with_suffix(".csv")
@@ -104,6 +127,7 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
             local_csv.unlink()
         except OSError:
             pass
+        scope.update("publish", 1.0, "CSV 配布完了")
     if s.output.also_write_local_copy:
         keep = paths.backup / f"{entry.output}.sqlite3"
         try:
@@ -140,15 +164,22 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
     targets = [e for e in s.rne_list if e.enabled and (not only or e.output in only)]
     if not targets:
         errors.append("処理対象の RNE がありません（enabled=true の定義が無い、または --only が一致しない）")
+    for entry in targets:
+        reporter.item(entry.output, "waiting", entry.rne)
     for i, entry in enumerate(targets, 1):
         reporter.step(i - 1, len(targets), f"{entry.output} ({entry.rne})")
+        t_start = time.time()
         try:
-            results.append(process_rne(s, entry, extractor, paths, reporter))
+            r = process_rne(s, entry, extractor, paths, reporter, index=i - 1, total=len(targets))
+            results.append(r)
+            reporter.item(entry.output, "ok", f"{r['rows']:,} 行 / {r['seconds']} 秒")
         except (ExtractError, PublishError, LockHeld, OSError, ValueError, RuntimeError) as e:
             log.error("%s 失敗: %s", entry.output, e)
             results.append({"output": entry.output, "status": "error", "error": str(e)})
             errors.append(f"{entry.output}: {e}")
+            reporter.item(entry.output, "error", f"{str(e)[:120]} ({time.time() - t_start:.0f} 秒)")
         reporter.step(i, len(targets), f"{entry.output} 完了")
+    reporter.progress(100.0, 100.0, "すべての処理が終わりました")
 
     record = {
         "started": started.isoformat(timespec="seconds"),

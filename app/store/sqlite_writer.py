@@ -15,7 +15,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Sequence
+from typing import Callable, Dict, Optional, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +35,9 @@ def create_table_sql(table: str, columns: Sequence[str], types: Dict[str, str]) 
 def build_database(db_path: Path, table: str, columns: Sequence[str], types: Dict[str, str],
                    rows: Sequence[tuple], meta: Optional[Dict[str, str]] = None,
                    key_columns: Sequence[str] = (), journal_mode: str = "DELETE",
-                   busy_timeout_sec: float = 30.0) -> int:
+                   busy_timeout_sec: float = 30.0,
+                   progress: Optional[Callable[[float, str], None]] = None,
+                   chunk: int = 500) -> int:
     """新規 DB を作り、行を入れ、行数を返す。既存ファイルがあれば先に削除する。"""
     db_path = Path(db_path)
     if db_path.exists():
@@ -53,7 +55,15 @@ def build_database(db_path: Path, table: str, columns: Sequence[str], types: Dic
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(create_table_sql(table, columns, types))
         placeholders = ", ".join("?" for _ in columns)
-        conn.executemany(f"INSERT INTO {qi(table)} VALUES ({placeholders})", rows)
+        sql = f"INSERT INTO {qi(table)} VALUES ({placeholders})"
+        total = len(rows)
+        for start in range(0, total, chunk):
+            conn.executemany(sql, rows[start:start + chunk])
+            if progress:
+                done_n = min(start + chunk, total)
+                progress(done_n / total if total else 1.0, f"{done_n:,} / {total:,} 行")
+        if progress and total == 0:
+            progress(1.0, "0 行")
         if key_columns:
             idx = f"ix_{table}_" + "_".join(key_columns)
             conn.execute(f"CREATE INDEX {qi(idx)} ON {qi(table)} ({', '.join(qi(c) for c in key_columns)})")

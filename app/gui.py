@@ -43,6 +43,12 @@ class GuiReporter(Reporter):
     def __init__(self, q: "queue.Queue[tuple]") -> None:
         self.q = q
 
+    def progress(self, overall: float, current: float, text: str = "") -> None:
+        self.q.put(("progress", overall, current, text))
+
+    def item(self, name: str, status: str, detail: str = "") -> None:
+        self.q.put(("item", name, status, detail))
+
     def stage(self, text: str) -> None:
         self.q.put(("stage", text))
 
@@ -138,11 +144,28 @@ class App(tk.Tk):
         ttk.Button(row, text="設定を再読込", command=self.reload_settings).pack(side="left", padx=6)
         ttk.Button(row, text="ログフォルダを開く", command=self.open_logs).pack(side="left")
         self.v_stage = tk.StringVar(value="待機中")
-        ttk.Label(f, textvariable=self.v_stage, font=("", 10, "bold")).pack(anchor="w", pady=(6, 0))
+        self.v_elapsed = tk.StringVar(value="")
+        head = ttk.Frame(f)
+        head.pack(fill="x", pady=(6, 0))
+        ttk.Label(head, textvariable=self.v_stage, font=("", 10, "bold")).pack(side="left")
+        ttk.Label(head, textvariable=self.v_elapsed, foreground="#666").pack(side="right")
+        ttk.Label(f, text="全体").pack(anchor="w")
         self.bar = ttk.Progressbar(f, mode="determinate", maximum=100)
-        self.bar.pack(fill="x", pady=4)
-        self.txt = scrolledtext.ScrolledText(f, height=18, state="disabled", font=("Consolas", 9))
+        self.bar.pack(fill="x", pady=(0, 4))
+        self.v_current = tk.StringVar(value="")
+        ttk.Label(f, textvariable=self.v_current, foreground="#444").pack(anchor="w")
+        self.bar2 = ttk.Progressbar(f, mode="determinate", maximum=100)
+        self.bar2.pack(fill="x", pady=(0, 6))
+        self.items = ttk.Treeview(f, columns=("status", "detail"), show="headings", height=4)
+        self.items.heading("status", text="状態")
+        self.items.heading("detail", text="内容")
+        self.items.column("status", width=90, anchor="w")
+        self.items.column("detail", width=600, anchor="w")
+        self.items.pack(fill="x", pady=(0, 6))
+        self.txt = scrolledtext.ScrolledText(f, height=12, state="disabled", font=("Consolas", 9))
         self.txt.pack(fill="both", expand=True)
+        self._run_started: Optional[float] = None
+        self._tick()
 
     def reload_settings(self) -> None:
         try:
@@ -165,6 +188,12 @@ class App(tk.Tk):
         self.running = True
         self.btn_run["state"] = "disabled"
         self.bar["value"] = 0
+        self.bar2["value"] = 0
+        self.v_current.set("")
+        for i in self.items.get_children():
+            self.items.delete(i)
+        import time as _t
+        self._run_started = _t.time()
         self._append_log("---- 実行開始 ----")
         s = self.settings
 
@@ -197,6 +226,24 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showinfo("ログ", f"{p}\n({e})")
 
+    _STATUS_LABEL = {"waiting": "待機", "running": "処理中", "ok": "完了", "error": "失敗"}
+
+    def _set_item(self, name: str, status: str, detail: str) -> None:
+        label = self._STATUS_LABEL.get(status, status)
+        if self.items.exists(name):
+            self.items.item(name, values=(label, detail))
+        else:
+            self.items.insert("", "end", iid=name, text=name, values=(label, detail))
+        # 名前は 1 列目に含めて見せる
+        self.items.item(name, values=(f"{label}", f"{name}: {detail}"))
+
+    def _tick(self) -> None:
+        if self.running and self._run_started:
+            import time as _t
+            sec = int(_t.time() - self._run_started)
+            self.v_elapsed.set(f"経過 {sec // 60:02d}:{sec % 60:02d}")
+        self.after(500, self._tick)
+
     def _append_log(self, line: str) -> None:
         self.txt["state"] = "normal"
         self.txt.insert("end", line + "\n")
@@ -213,8 +260,16 @@ class App(tk.Tk):
                 elif kind == "stage":
                     self.v_stage.set(msg[1])
                 elif kind == "step":
-                    _, i, n, text = msg
-                    self.bar["value"] = 100 * i / n if n else 0
+                    pass  # 全体 % は progress で更新する
+                elif kind == "progress":
+                    _, overall, current, text = msg
+                    self.bar["value"] = overall
+                    self.bar2["value"] = current
+                    if text:
+                        self.v_current.set(text)
+                elif kind == "item":
+                    _, name, status, detail = msg
+                    self._set_item(name, status, detail)
                 elif kind == "done":
                     self.v_stage.set("完了: " + msg[1])
                     self.bar["value"] = 100
@@ -222,6 +277,7 @@ class App(tk.Tk):
                     self.v_stage.set("失敗: " + msg[1])
                 elif kind == "exit":
                     self.running = False
+                    self._run_started = None
                     self.btn_run["state"] = "normal"
                     self._append_log(f"---- 終了 (code={msg[1]}) ----")
         except queue.Empty:

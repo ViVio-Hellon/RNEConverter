@@ -18,15 +18,55 @@ log = logging.getLogger(__name__)
 
 
 class Reporter:
+    """進捗の受け口。
+
+    stage    : いま何をしているか（文言）
+    step     : 何本目 / 全何本
+    progress : 全体 % と、いまの処理の %（0〜100）と補足文
+    item     : RNE ごとの状態（waiting / running / ok / error）と補足
+    """
     def stage(self, text: str) -> None: ...
     def step(self, i: int, n: int, text: str) -> None: ...
+    def progress(self, overall: float, current: float, text: str = "") -> None: ...
+    def item(self, name: str, status: str, detail: str = "") -> None: ...
     def done(self, text: str) -> None: ...
     def fail(self, text: str) -> None: ...
 
 
+class ProgressScope:
+    """1 本の RNE の中で、段階ごとの % を全体 % に写す小道具。
+
+    ranges: {"extract": (0, 45), "convert": (45, 55), "build": (55, 85), "publish": (85, 100)}
+    """
+    RANGES = {"extract": (0, 45), "convert": (45, 55), "build": (55, 85), "publish": (85, 100)}
+
+    def __init__(self, reporter: "Reporter", index: int, total: int, name: str) -> None:
+        self.r = reporter
+        self.index = index
+        self.total = max(total, 1)
+        self.name = name
+
+    def update(self, phase: str, frac: float, text: str = "") -> None:
+        lo, hi = self.RANGES[phase]
+        cur = lo + (hi - lo) * max(0.0, min(1.0, frac))
+        overall = (self.index + cur / 100.0) / self.total * 100.0
+        self.r.progress(overall, cur, text)
+
+
 class ConsoleReporter(Reporter):
+    def __init__(self) -> None:
+        self._last = -10.0
+
     def stage(self, text: str) -> None:
         log.info("[stage] %s", text)
+
+    def progress(self, overall: float, current: float, text: str = "") -> None:
+        if overall - self._last >= 5 or current >= 100:
+            self._last = overall
+            log.info("[progress] 全体 %3.0f%%  現在 %3.0f%%  %s", overall, current, text)
+
+    def item(self, name: str, status: str, detail: str = "") -> None:
+        log.info("[item] %s: %s %s", name, status, detail)
 
     def step(self, i: int, n: int, text: str) -> None:
         log.info("[%d/%d] %s", i, n, text)
@@ -41,6 +81,12 @@ class ConsoleReporter(Reporter):
 class TkReporter(Reporter):
     def __init__(self, q: "queue.Queue[tuple]") -> None:
         self.q = q
+
+    def progress(self, overall: float, current: float, text: str = "") -> None:
+        self.q.put(("progress", overall, current, text))
+
+    def item(self, name: str, status: str, detail: str = "") -> None:
+        self.q.put(("item", name, status, detail))
 
     def stage(self, text: str) -> None:
         log.info("[stage] %s", text)
@@ -83,7 +129,7 @@ def run_with_ui(title: str, job: Callable[[Reporter], int], log_hint: str = "") 
 
     root = tk.Tk()
     root.title(title)
-    root.geometry("560x200")
+    root.geometry("560x260")
     root.resizable(False, False)
     frm = ttk.Frame(root, padding=12)
     frm.pack(fill="both", expand=True)
@@ -92,8 +138,13 @@ def run_with_ui(title: str, job: Callable[[Reporter], int], log_hint: str = "") 
     v_time = tk.StringVar(value="経過 0 秒")
     ttk.Label(frm, textvariable=v_stage, font=("", 11, "bold")).pack(anchor="w")
     ttk.Label(frm, textvariable=v_step, wraplength=520).pack(anchor="w", pady=(4, 6))
+    ttk.Label(frm, text="全体").pack(anchor="w")
     bar = ttk.Progressbar(frm, mode="determinate", maximum=100)
     bar.pack(fill="x")
+    v_cur = tk.StringVar(value="")
+    ttk.Label(frm, textvariable=v_cur, foreground="#666").pack(anchor="w", pady=(4, 0))
+    bar2 = ttk.Progressbar(frm, mode="determinate", maximum=100)
+    bar2.pack(fill="x")
     ttk.Label(frm, textvariable=v_time).pack(anchor="w", pady=(6, 0))
     hint = ttk.Label(frm, text=log_hint, foreground="#666", wraplength=520)
     hint.pack(anchor="w", pady=(6, 0))
@@ -114,6 +165,14 @@ def run_with_ui(title: str, job: Callable[[Reporter], int], log_hint: str = "") 
                     _, i, n, text = msg
                     v_step.set(text)
                     bar["value"] = 100 * i / n if n else 0
+                elif kind == "progress":
+                    _, overall, current, text = msg
+                    bar["value"] = overall
+                    bar2["value"] = current
+                    if text:
+                        v_cur.set(text)
+                elif kind == "item":
+                    pass
                 elif kind == "done":
                     v_stage.set("完了")
                     v_step.set(msg[1])

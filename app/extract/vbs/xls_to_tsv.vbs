@@ -58,6 +58,7 @@ Do Until rs.EOF
   Next
   st.WriteText line, 1
   rows = rows + 1
+  If rows Mod 500 = 0 Then WScript.Echo "progress rows=" & rows
   rs.MoveNext
 Loop
 rs.Close: cn.Close

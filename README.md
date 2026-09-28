@@ -61,7 +61,7 @@ RNEConverter/
 ## 実行
 
 - 通常: `Start.vbs` をダブルクリック → 「実行」タブと「設定」タブのある画面が開く（`start_app.py --gui`）。
-  - 実行タブ: 現在の出力先・参照先の要約、実行ボタン、進捗、ログ。
+  - 実行タブ: 現在の出力先・参照先の要約、実行ボタン、進捗（全体バー／現在の処理バー／経過時間／RNE ごとの状態一覧）、ログ。抽出中は VBScript の出力（接続、保存待ち、xls 読込行数）を逐次表示し、SQLite 書込は 500 行ごとに進みを出す。
   - 設定タブ: 出力先（配布先フォルダ、テーブル名、空値、再試行、CSV 併出力）／参照先（RNE フォルダ、抽出方式、SymNavi.exe、サーバー名、cscript）／RNE 一覧（追加・編集・削除・有効切替）／認証（ID・パスワード）。保存すると `config/settings.json`・`config/rne_list.json`・`%LOCALAPPDATA%\RNEConverter\config\credentials.json` に書き込み、設定を検証する。
 - 診断: `start.bat`（コンソールが残る）。`--only SIKAHIKINOW` で 1 本だけ、`--extract-mode tsv_dir` で SymNavi なしに `rne/<output>.tsv` から変換、`--ui` で画面なしに即実行して進捗窓だけ表示。
 - 終了コード: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は `%LOCALAPPDATA%\RNEConverter\logs\` と `runtime\last_run.json`。

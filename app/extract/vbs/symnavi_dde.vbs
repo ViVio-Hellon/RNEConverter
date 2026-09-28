@@ -74,6 +74,7 @@ Do
     If stable >= 3 Then Exit Do
   End If
   If DateDiff("s", tWait, Now) > ddeTimeout Then Exit Do
+  If DateDiff("s", tWait, Now) Mod 5 = 0 Then WScript.Echo "waiting for SymNavi save " & DateDiff("s", tWait, Now) & "s size=" & lastSize
   WScript.Sleep 1000
 Loop
 

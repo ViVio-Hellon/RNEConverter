@@ -68,3 +68,29 @@ class MainFlowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordingReporter(ConsoleReporter):
+    def __init__(self):
+        super().__init__()
+        self.progress_calls = []
+        self.items = {}
+
+    def progress(self, overall, current, text=""):
+        self.progress_calls.append((overall, current, text))
+
+    def item(self, name, status, detail=""):
+        self.items[name] = (status, detail)
+
+
+class ProgressTest(MainFlowTest):
+    def test_progress_is_reported(self):
+        rep = RecordingReporter()
+        run_job(self.settings, self.paths, rep)
+        overall = [c[0] for c in rep.progress_calls]
+        self.assertTrue(overall, "progress が一度も呼ばれていない")
+        self.assertEqual(overall[-1], 100.0)
+        self.assertEqual(overall, sorted(overall), "全体 % が逆行している")
+        self.assertTrue(any("行" in c[2] for c in rep.progress_calls), "書込の行数進捗が無い")
+        self.assertEqual(rep.items["SAMPLE"][0], "ok")
+        self.assertEqual(rep.items["MISSING"][0], "error")
