@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import threading
@@ -144,7 +145,7 @@ class App(tk.Tk):
         row.pack(fill="x", pady=(8, 4))
         self.btn_run = ttk.Button(row, text="実行", command=self.start_run)
         self.btn_run.pack(side="left")
-        ttk.Button(row, text="設定を再読込", command=self.reload_settings).pack(side="left", padx=6)
+        ttk.Button(row, text="設定を再読込", command=lambda: self.reload_settings(confirm=True)).pack(side="left", padx=6)
         ttk.Button(row, text="ログフォルダを開く", command=self.open_logs).pack(side="left")
         self.v_stage = tk.StringVar(value="待機中")
         self.v_elapsed = tk.StringVar(value="")
@@ -170,7 +171,20 @@ class App(tk.Tk):
         self._run_started: Optional[float] = None
         self._tick()
 
-    def reload_settings(self) -> None:
+    def _form_snapshot(self) -> Dict[str, Any]:
+        snap = {k: v.get() for k, v in self.v.items()}
+        snap["_rne"] = json.dumps(self.rne_entries, ensure_ascii=False, sort_keys=True)
+        return snap
+
+    def form_dirty(self) -> bool:
+        """設定タブに保存していない変更があるか。"""
+        return bool(self.v) and self._form_snapshot() != getattr(self, "_loaded_snapshot", self._form_snapshot())
+
+    def reload_settings(self, confirm: bool = False) -> None:
+        """設定を読み直す。confirm=True（ボタンから）のときは未保存の変更があれば確認する。"""
+        if confirm and self.form_dirty():
+            if not messagebox.askyesno("未保存の変更", "設定タブに保存していない変更があります。破棄して読み直しますか？", parent=self):
+                return
         try:
             self.settings = load_settings(self.app_root, self.paths.base)
             s = self.settings
@@ -196,8 +210,13 @@ class App(tk.Tk):
     def start_run(self) -> None:
         if self.running:
             return
-        # 窓を開いたまま放置している間に設定が変わっていても、実行時の設定を使う
-        self.reload_settings()
+        # 窓を開いたまま放置している間に設定が変わっていても、実行時は保存済みの設定を使う
+        # （設定タブの未保存の入力は触らない。保存していない変更は実行に使われない）
+        try:
+            self.settings = load_settings(self.app_root, self.paths.base)
+        except ConfigError as e:
+            self.settings = None
+            self.v_summary.set(f"設定エラー（設定タブで修正してください）:\n{e}")
         if self.settings is None:
             messagebox.showerror("設定エラー", "設定に誤りがあります。設定タブを確認してください。")
             return
@@ -375,7 +394,7 @@ class App(tk.Tk):
         bottom = ttk.Frame(f)
         bottom.pack(fill="x", pady=(8, 0))
         ttk.Button(bottom, text="保存", command=self.save_settings).pack(side="right")
-        ttk.Button(bottom, text="読み直す（変更を破棄）", command=self.reload_settings).pack(side="right", padx=6)
+        ttk.Button(bottom, text="読み直す（変更を破棄）", command=lambda: self.reload_settings(confirm=True)).pack(side="right", padx=6)
         self.v_cfg_msg = tk.StringVar()
         ttk.Label(bottom, textvariable=self.v_cfg_msg, foreground="#0a555d").pack(side="left")
 
@@ -440,6 +459,7 @@ class App(tk.Tk):
         setv("cred_pass", cred["pass"])
         self.rne_entries = config_store.load_raw_rne_list(self.app_root)
         self._refresh_tree()
+        self._loaded_snapshot = self._form_snapshot()
 
     def _refresh_tree(self) -> None:
         for i in self.tree.get_children():
