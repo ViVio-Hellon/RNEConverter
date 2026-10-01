@@ -121,6 +121,32 @@ def _decode(b: bytes) -> str:
 ProgressFn = Callable[[float, str], None]
 
 
+def _kv(line: str) -> Dict[str, str]:
+    """"wait sec=5 limit=300 file=-1" → {"sec": "5", ...}"""
+    out: Dict[str, str] = {}
+    for part in line.split():
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k] = v
+    return out
+
+
+def _short_dir(path: Path) -> Path:
+    """Windows の 8.3 形式の短いパス（使えなければそのまま）。"""
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        return path
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 260)  # type: ignore[attr-defined]
+        if 0 < n < 260 and buf.value:
+            return Path(buf.value)
+    except Exception:  # noqa: BLE001
+        pass
+    return path
+
+
 class Extractor:
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
@@ -146,7 +172,9 @@ class SymNaviExtractor(Extractor):
         if sys.platform == "win32":
             si = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # type: ignore[attr-defined]
-            si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+            # 旧 VBA と同じ「最小化・フォーカスあり」（vbMinimizedFocus = SW_SHOWMINIMIZED）。
+            # SymNavi が確認を出したときに、タスクバーで気づけるようにする
+            si.wShowWindow = 2
         return _register(subprocess.Popen(cmd, startupinfo=si))
 
     def _stop(self, proc: Optional[subprocess.Popen]) -> None:
@@ -172,8 +200,15 @@ class SymNaviExtractor(Extractor):
             raise ExtractError(f"RNE ファイルがありません: {rne_path}")
         report = progress or (lambda frac, text: None)
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}_{os.getpid()}"
-        xls = work_dir / f"{tag}_{stamp}.xls"
+        # SymNavi に渡す保存先は**短いパス**にする（旧 VBA は「xlsm と同じフォルダ\TempYYMMDD.xls」
+        # の短いパスだった。古いソフトはパスの長さに上限があることがある）。実行は 1 本ずつなので名前は固定でよい
+        xls = _short_dir(work_dir) / f"{tag[:8]}.xls"
         tsv = work_dir / f"{tag}_{stamp}.tsv"
+        for old_file in (xls,):
+            try:
+                old_file.unlink()
+            except OSError:
+                pass
         proc = None
         ok = False
         try:
@@ -181,23 +216,52 @@ class SymNaviExtractor(Extractor):
             proc = self._start()
             time.sleep(1.0)
 
+            seen: Dict[str, str] = {}
+
             def dde_line(line: str) -> None:
-                # symnavi_dde.vbs の echo: connecting / connected / saving / waiting ... を段階に写す
-                low = line.lower()
-                if "connect" in low and "failed" not in low:
-                    report(0.15, "SymNavi に接続しました")
-                elif low.startswith("waiting"):
-                    report(0.35, line)
-                elif "output ok" in low:
-                    report(0.55, "SymNavi の保存が完了しました")
+                # symnavi_dde.vbs の出力を、画面に出す日本語と % に写す
+                kv = _kv(line)
+                if line.startswith("connect wait"):
+                    report(0.05, f"SymNavi のログインを待っています（{kv.get('sec', '?')} 秒）")
+                elif line.startswith("connect ok"):
+                    report(0.12, "SymNavi に接続しました")
+                elif line.startswith("cmd open ok"):
+                    report(0.18, f"RNE を開きました: {rne_path.name}")
+                elif line.startswith("cmd save"):
+                    report(0.22, "SymNavi が問い合わせを実行しています（結果を待っています）")
+                elif line.startswith("wait "):
+                    sec, limit = int(kv.get("sec", 0)), max(1, int(kv.get("limit", 1)))
+                    seen.update(kv)
+                    report(0.22 + 0.30 * min(1.0, sec / limit),
+                           f"SymNavi の結果を待っています（{sec} 秒 / 上限 {limit} 秒）")
+                elif line.startswith("found workbook"):
+                    report(0.55, "SymNavi の結果を Excel から受け取りました")
+                elif line.startswith("output ok"):
+                    report(0.58, "SymNavi の結果を受け取りました")
                 else:
                     report(None, line)  # % は変えず文言だけ
 
             report(0.05, "SymNavi に接続しています（ログイン待ち）")
-            self.runner.run(VBS_DIR / "symnavi_dde.vbs",
-                            [self.cfg.dde_app, self.cfg.dde_topic, str(rne_path), str(xls),
-                             str(self.cfg.startup_wait_sec), str(self.cfg.dde_timeout_sec)],
-                            on_line=dde_line)
+            try:
+                self.runner.run(VBS_DIR / "symnavi_dde.vbs",
+                                [self.cfg.dde_app, self.cfg.dde_topic, str(rne_path), str(xls),
+                                 str(self.cfg.startup_wait_sec), str(self.cfg.dde_timeout_sec),
+                                 self.cfg.sheet_name],
+                                on_line=dde_line)
+            except ExtractError as e:
+                if "rc=6" in str(e):
+                    raise ExtractError(
+                        f"SymNavi の結果が {self.cfg.dde_timeout_sec} 秒たっても届きませんでした（{rne_path.name}）。"
+                        "保存先ファイルも、Excel のブックもできていません。"
+                        "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
+                        "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。") from e
+                if "rc=4" in str(e):
+                    raise ExtractError(
+                        f"SymNavi に接続できませんでした（{self.cfg.startup_wait_sec} 秒）。SymNavi.exe の場所、"
+                        "ログイン ID / パスワード、サーバー名を確認してください。") from e
+                if "rc=5" in str(e):
+                    raise ExtractError(f"SymNavi が RNE を開けませんでした: {rne_path}。{str(e)[-200:]}") from e
+                raise
             if not xls.exists() or xls.stat().st_size == 0:
                 raise ExtractError(f"SymNavi の保存結果がありません: {xls}")
             log.info("xls 取得: %s (%d bytes)", xls, xls.stat().st_size)
