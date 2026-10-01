@@ -73,6 +73,7 @@
     document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
     try { localStorage.setItem("rne-tab", name); } catch (_) { /* 使えなくてもよい */ }
     if (name === "run") loadChecks();
+    if (name === "data") loadDataList();
   }
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => selectTab(t.dataset.tab)));
 
@@ -272,7 +273,10 @@
     const conn = $("conn");
     if (st.connFails === 0) { conn.className = "conn " + (s.running ? "conn-run" : "conn-ok"); conn.textContent = s.running ? "実行中" : "接続中"; }
     updateRunButtons();
-    if (st.lastJob && s.job_id === st.lastJob && !s.running && st.wasRunning) loadChecks();
+    if (st.lastJob && s.job_id === st.lastJob && !s.running && st.wasRunning) {
+      loadChecks();
+      if (!$("panel-data").hidden) { loadDataList(); loadRows(); }
+    }
     st.wasRunning = s.running; st.lastJob = s.job_id;
     renderLastRun(s.last_run);
   }
@@ -294,6 +298,81 @@
     });
     box.appendChild(ul);
   }
+
+  // ---------------- データ確認（読むだけ） ----------------
+  const ds = { name: "", q: "", sort: "", dir: "asc", offset: 0, limit: 200, total: 0, items: [] };
+  async function loadDataList() {
+    let r;
+    try { r = await api("/api/data/list"); } catch (e) { return; }
+    const ul = $("data-list"); ul.textContent = "";
+    if (!r.ok) { ul.appendChild(el("li", "muted", r.data.error || "読めません")); return; }
+    ds.items = r.data.items || [];
+    if (!ds.items.length) ul.appendChild(el("li", "muted", "RNE 一覧に出力名がありません（設定 → RNE 一覧）"));
+    ds.items.forEach((it) => {
+      const li = el("li", it.exists ? "" : "miss"); const b = el("button"); b.type = "button";
+      b.dataset.name = it.name; if (it.name === ds.name) b.setAttribute("aria-current", "true");
+      b.append(el("span", "dn", it.name));
+      b.append(el("span", "dm", it.exists ? `${it.rows != null ? Number(it.rows).toLocaleString() + " 行" : ""}　${it.generated_at ? "作成 " + it.generated_at.replace("T", " ") : ""}` : "まだ作られていません"));
+      if (it.exists && it.where !== "配布先") b.append(el("span", "dm", "（" + it.where + "）"));
+      if (it.error) b.append(el("span", "dm", it.error));
+      b.addEventListener("click", () => { ds.name = it.name; ds.q = ""; $("data-q").value = ""; ds.sort = ""; ds.dir = "asc"; ds.offset = 0; loadDataList(); loadRows(); });
+      li.appendChild(b); ul.appendChild(li);
+    });
+    if (!ds.name) { const first = ds.items.find((x) => x.exists); if (first) { ds.name = first.name; loadDataList(); loadRows(); } }
+  }
+
+  async function loadRows() {
+    if (!ds.name) return;
+    const params = new URLSearchParams({ name: ds.name, q: ds.q, sort: ds.sort, dir: ds.dir, offset: String(ds.offset), limit: String(ds.limit) });
+    let r;
+    try { r = await api("/api/data/rows?" + params); } catch (e) { return; }
+    $("data-title").textContent = ds.name;
+    const head = $("data-head"), body = $("data-rows");
+    if (!r.ok) {
+      head.textContent = ""; body.textContent = "";
+      const tr = el("tr"); const td = el("td", "muted", r.data.error || "読めません"); tr.appendChild(td); body.appendChild(tr);
+      $("data-count").textContent = ""; $("data-range").textContent = ""; $("data-source").textContent = "";
+      $("data-prev").disabled = true; $("data-next").disabled = true; return;
+    }
+    const d = r.data; ds.total = d.total; ds.sort = d.sort; ds.dir = d.direction;
+    $("data-source").textContent = `${d.where}: ${d.path}　表: ${d.table}`;
+    $("data-count").textContent = `${Number(d.total).toLocaleString()} 件${d.query ? `（「${d.query}」で絞り込み）` : ""}`;
+    const htr = el("tr");
+    d.columns.forEach((c) => {
+      const th = el("th"); const b = el("button"); b.type = "button"; b.dataset.col = c; b.textContent = c;
+      b.title = "押すと並び替え";
+      if (d.sort === c) {
+        b.appendChild(el("span", "sortmark", d.direction === "asc" ? "▲" : "▼"));
+        th.setAttribute("aria-sort", d.direction === "asc" ? "ascending" : "descending");
+      }
+      th.appendChild(b); htr.appendChild(th);
+    });
+    head.textContent = ""; head.appendChild(htr);
+    body.textContent = "";
+    const frag = document.createDocumentFragment();
+    d.rows.forEach((row) => {
+      const tr = el("tr");
+      row.forEach((v) => { const td = el("td", typeof v === "number" ? "num" : "", String(v)); tr.appendChild(td); });
+      frag.appendChild(tr);
+    });
+    if (!d.rows.length) { const tr = el("tr"); tr.appendChild(el("td", "muted", d.query ? "条件に合う行がありません" : "行がありません")); frag.appendChild(tr); }
+    body.appendChild(frag);
+    const from = d.total ? d.offset + 1 : 0, to = Math.min(d.offset + d.rows.length, d.total);
+    $("data-range").textContent = `${from.toLocaleString()}–${to.toLocaleString()} / ${Number(d.total).toLocaleString()} 件`;
+    $("data-prev").disabled = d.offset <= 0;
+    $("data-next").disabled = d.offset + d.limit >= d.total;
+  }
+
+  $("data-head").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-col]"); if (!b) return;
+    const c = b.dataset.col;
+    ds.dir = ds.sort === c && ds.dir === "asc" ? "desc" : "asc"; ds.sort = c; ds.offset = 0; loadRows();
+  });
+  $("data-form").addEventListener("submit", (e) => { e.preventDefault(); ds.q = $("data-q").value.trim(); ds.offset = 0; loadRows(); });
+  $("data-clear").addEventListener("click", () => { $("data-q").value = ""; ds.q = ""; ds.sort = ""; ds.dir = "asc"; ds.offset = 0; loadRows(); });
+  $("data-prev").addEventListener("click", () => { ds.offset = Math.max(0, ds.offset - ds.limit); loadRows(); });
+  $("data-next").addEventListener("click", () => { ds.offset += ds.limit; loadRows(); });
+  $("data-refresh").addEventListener("click", () => { loadDataList(); loadRows(); });
 
   // ---------------- ログ ----------------
   const LOG_MAX = 2000;

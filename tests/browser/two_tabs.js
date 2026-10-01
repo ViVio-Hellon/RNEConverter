@@ -122,6 +122,30 @@ async function waitHealth(ms = 15000) {
   await A.screenshot({ path: path.join(DIR, "shot_picker.png") });
   await A.click("#picker-close");
 
+  // ---- データ確認: 作ったファイルを開き、見出しで並び替える ----
+  await A.click("#tab-data");
+  await A.waitForSelector("#data-list button[data-name]");
+  const dataNames = await A.$$eval("#data-list button[data-name]", (els) => els.map((e) => e.dataset.name));
+  check("データ確認に作ったファイルが並ぶ", dataNames.join(",") === "SIKAHIKI,SIKALOT,SIKAODR", dataNames.join(","));
+  await A.click('#data-list button[data-name="SIKAHIKI"]');
+  await A.waitForSelector('#data-head button[data-col="引当数量"]');
+  const colIdx = await A.$$eval("#data-head button[data-col]", (els) => els.findIndex((e) => e.dataset.col === "引当数量"));
+  const colVals = () => A.$$eval("#data-rows tr", (trs, i) => trs.map((tr) => tr.children[i] && tr.children[i].textContent), colIdx);
+  await A.click('#data-head button[data-col="引当数量"]');
+  await A.waitForFunction(() => (document.querySelector('#data-head th[aria-sort]') || {}).getAttribute && document.querySelector('#data-head th[aria-sort]').getAttribute("aria-sort") === "ascending");
+  const asc = await colVals();
+  await A.click('#data-head button[data-col="引当数量"]');
+  await A.waitForFunction(() => document.querySelector('#data-head th[aria-sort]').getAttribute("aria-sort") === "descending");
+  const desc = await colVals();
+  const nums = (a) => a.map(Number);
+  const sortedAsc = [...nums(asc)].sort((x, y) => x - y);
+  check("見出しを押すと数値の小さい順、もう一度で大きい順", JSON.stringify(nums(asc)) === JSON.stringify(sortedAsc) && JSON.stringify(nums(desc)) === JSON.stringify([...sortedAsc].reverse()), `asc=${asc} desc=${desc}`);
+  check("並び替え中の列に ▲▼ が付く", (await A.textContent('#data-head th[aria-sort]')).includes("▼"));
+  await A.fill("#data-q", "1.5/1M"); await A.click("#data-form button[type=submit]");
+  await A.waitForFunction(() => document.querySelector("#data-count").textContent.includes("絞り込み"));
+  check("どの列でも絞り込める", (await A.textContent("#data-count")).startsWith("1 件"), await A.textContent("#data-count"));
+  await A.screenshot({ path: path.join(DIR, "shot_data.png"), fullPage: true });
+
   // ---- 2 回目の起動（多重起動）: 新しいサーバーは立たない ----
   const second = spawn(PY, [path.join(__dirname, "run_server.py"), path.join(DIR, "app")], { env, cwd: path.join(DIR, "app") });
   const code2 = await new Promise((res) => second.on("exit", res));

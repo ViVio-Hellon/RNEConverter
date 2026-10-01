@@ -32,6 +32,7 @@
 
 <nav class="tabs" role="tablist">
   <button class="tab" role="tab" data-tab="run" aria-selected="true" id="tab-run">実行</button>
+  <button class="tab" role="tab" data-tab="data" aria-selected="false" id="tab-data">データ確認</button>
   <button class="tab" role="tab" data-tab="settings" aria-selected="false" id="tab-settings">設定<span class="dot" id="dirty-dot" hidden title="保存していない変更があります"></span></button>
   <button class="tab" role="tab" data-tab="log" aria-selected="false" id="tab-log">ログ</button>
 </nav>
@@ -75,6 +76,38 @@
   <div class="card">
     <h2>前回の実行</h2>
     <div id="last-run" class="muted">記録はまだありません</div>
+  </div>
+</section>
+
+<!-- ===================== データ確認 ===================== -->
+<section class="panel" data-panel="data" id="panel-data" hidden>
+  <div class="data-layout">
+    <div class="card data-files">
+      <div class="card-head"><h2>作ったファイル</h2><button type="button" class="btn btn-small" id="data-refresh">読み直す</button></div>
+      <ul class="data-list" id="data-list"><li class="muted">読み込み中…</li></ul>
+      <p class="hint">配布先の &lt;出力名&gt;.sqlite3 を読みます。配布先に届かない時は、この PC の控えを読みます。見るだけで、ここからは直しません（実行のたびに作り直すため）。</p>
+    </div>
+    <div class="card data-view">
+      <div class="card-head">
+        <h2 id="data-title">ファイルを選んでください</h2>
+        <span class="hint" id="data-count"></span>
+      </div>
+      <p class="hint" id="data-source"></p>
+      <form class="data-bar" id="data-form">
+        <input type="search" id="data-q" placeholder="どの列でも（例: L3283B0 / 40456048 / ﾀﾞｲｶﾝ）" aria-label="行を絞り込む" spellcheck="false" autocomplete="off">
+        <button type="submit" class="btn">絞り込む</button>
+        <button type="button" class="btn btn-ghost" id="data-clear">条件を外す</button>
+      </form>
+      <p class="hint">見出しを押すと並び替えます（もう一度押すと逆順）。数値は大きさの順、空欄は最後です。</p>
+      <div class="table-wrap data-wrap">
+        <table class="data-table"><thead id="data-head"></thead><tbody id="data-rows"></tbody></table>
+      </div>
+      <div class="pager">
+        <button type="button" class="btn btn-small" id="data-prev">前へ</button>
+        <span id="data-range" class="hint"></span>
+        <button type="button" class="btn btn-small" id="data-next">次へ</button>
+      </div>
+    </div>
   </div>
 </section>
 

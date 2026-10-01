@@ -236,6 +236,37 @@ class WebServerTest(unittest.TestCase):
         code, r = self.tab1.call("/api/fs?path=" + urllib.request.quote(str(self.root / "nai")))
         self.assertEqual(code, 400)
 
+    # ---------- データ確認 ----------
+    def test_data_check(self):
+        _, lst = self.tab1.call("/api/data/list")
+        self.assertEqual([(i["name"], i["exists"]) for i in lst["items"]], [("A", False), ("B", False)])
+        code, r = self.tab1.call("/api/data/rows?name=A")
+        self.assertEqual(code, 404)                       # まだ作っていない
+        self.tab1.call("/api/run", body={})
+        self.wait_done(self.tab1)
+        _, lst = self.tab2.call("/api/data/list")
+        a = lst["items"][0]
+        self.assertEqual((a["exists"], a["rows"], a["where"]), (True, 4, "配布先"))
+        self.assertTrue(a["generated_at"])
+        code, r = self.tab2.call("/api/data/rows?name=A&sort=" + urllib.request.quote("引当数量") + "&dir=desc")
+        self.assertEqual(code, 200, r)
+        col = r["columns"].index("引当数量")
+        self.assertEqual([row[col] for row in r["rows"]], [1000, 4, 2, 0])
+        self.assertEqual((r["sort"], r["direction"], r["total"], r["table"]), ("引当数量", "desc", 4, "仕掛"))
+        code, r = self.tab2.call("/api/data/rows?name=A&q=" + urllib.request.quote("1.5/1M"))
+        self.assertEqual(r["total"], 1)
+        code, r = self.tab2.call("/api/data/rows?name=../../etc")
+        self.assertEqual(code, 400)                       # RNE 一覧の出力名しか開けない
+        code, r = self.tab2.call("/api/data/rows?name=A&offset=x")
+        self.assertEqual(code, 400)
+        # 配布先に届かなくなったら、この PC の控えを読む
+        for f in self.share.glob("A.*"):
+            f.unlink()
+        _, lst = self.tab1.call("/api/data/list")
+        self.assertEqual(lst["items"][0]["where"], "この PC の控え")
+        code, r = self.tab1.call("/api/data/rows?name=A")
+        self.assertEqual((code, r["total"]), (200, 4))
+
     # ---------- 多重起動・終了 ----------
     def test_second_launch_reuses_running_server(self):
         rc = web_server.serve(self.root, self.paths, "RNEWebTest", open_browser=False, port=0)

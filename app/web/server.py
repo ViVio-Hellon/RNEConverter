@@ -130,6 +130,71 @@ class WebApp:
         })
         return snap
 
+    # ---------- データ確認 ----------
+    def _data_files(self) -> Dict[str, Dict[str, Any]]:
+        """出力名 → 開くファイル。**RNE 一覧の出力名だけ**（任意のパスは開かせない）。
+
+        配布先に届かなければ、この PC の控え（%LOCALAPPDATA%\\…\\backup）を出す。
+        """
+        from ..store.publisher import resolve_current
+        raw = config_store.load_raw_settings(self.app_root)
+        from ..config import expand_path
+        save_dir = expand_path((raw.get("output") or {}).get("save_dir", ""), self.app_root, self.paths.base)
+        out: Dict[str, Dict[str, Any]] = {}
+        for r in config_store.load_raw_rne_list(self.app_root):
+            name = str(r.get("output") or "").strip()
+            if not name:
+                continue
+            cands = []
+            if save_dir:
+                cands.append((resolve_current(Path(save_dir), name), "配布先"))
+            cands.append((self.paths.backup / f"{name}.sqlite3", "この PC の控え"))
+            hit = next(((p, w) for p, w in cands if p.is_file()), None)
+            out[name] = {"name": name, "enabled": bool(r.get("enabled", True)),
+                         "path": str(hit[0]) if hit else str(cands[0][0]),
+                         "where": hit[1] if hit else "", "exists": bool(hit)}
+        return out
+
+    def data_list(self) -> Dict[str, Any]:
+        from ..store import browse
+        items = []
+        for name, f in self._data_files().items():
+            item = dict(f)
+            if f["exists"]:
+                p = Path(f["path"])
+                try:
+                    st = p.stat()
+                    item["size"] = st.st_size
+                    item["modified"] = datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds")
+                    m = browse.meta(p)
+                    item["rows"] = int(m["row_count"]) if m.get("row_count", "").isdigit() else None
+                    item["generated_at"] = m.get("generated_at")
+                    item["source_rne"] = m.get("source_rne")
+                except Exception as e:  # noqa: BLE001
+                    item["error"] = f"読めません: {e}"
+            items.append(item)
+        return {"items": items}
+
+    def data_rows(self, name: str, q: Dict[str, list]) -> Tuple[int, Dict[str, Any]]:
+        from ..store import browse
+        files = self._data_files()
+        f = files.get(name)
+        if not f:
+            return 400, {"error": f"出力名がありません: {name}"}
+        if not f["exists"]:
+            return 404, {"error": f"{name} はまだ作られていません（{f['path']}）。実行タブで実行してください。"}
+        g = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
+        try:
+            res = browse.page(Path(f["path"]), table=g("table"), query=g("q"), sort=g("sort"),
+                              direction=g("dir", "asc"), offset=int(g("offset", "0") or 0),
+                              limit=int(g("limit", "200") or 200))
+        except ValueError:
+            return 400, {"error": "offset / limit は数値で指定してください"}
+        except Exception as e:  # noqa: BLE001
+            return 500, {"error": f"{name} を読めません: {e}"}
+        res.update({"name": name, "path": f["path"], "where": f["where"]})
+        return 200, res
+
     # ---------- 終了 ----------
     def request_shutdown(self, reason: str) -> None:
         self.shutdown_reason = reason
@@ -239,6 +304,11 @@ def make_handler(app: WebApp):
                         except ConfigError as e:
                             s, err = None, e
                         return self._json(200, {"checks": run_checks(s, err)})
+                    if u.path == "/api/data/list":
+                        return self._json(200, app.data_list())
+                    if u.path == "/api/data/rows":
+                        code, body = app.data_rows((q.get("name") or [""])[0], q)
+                        return self._json(code, body)
                     if u.path == "/api/fs":
                         exts = tuple(e.lower() for e in (q.get("ext") or [".rne"])[0].split(",") if e)
                         return self._json(200, settings_api.list_dir((q.get("path") or [""])[0], exts))
