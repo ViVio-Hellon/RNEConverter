@@ -212,36 +212,15 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
     return 0
 
 
-def _is_interactive() -> bool:
-    try:
-        return bool(sys.stdin and sys.stdin.isatty())
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _prompt_credentials(paths: AppPaths) -> bool:
-    """コンソールで ID / パスワードを聞いて保存する。パスワードは画面に出さない。"""
-    import getpass
-    from .config_store import save_credentials
-    try:
-        user_id = input("SymNavi ログイン ID: ").strip()
-        if not user_id:
-            return False
-        password = getpass.getpass("パスワード（入力は表示されません）: ")
-        if not password:
-            return False
-    except (EOFError, KeyboardInterrupt):
-        return False
-    path = save_credentials(paths.base, user_id, password)
-    log.info("認証情報を保存しました: %s", path)
-    return True
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="rneconverter", description="RNE → SQLite 変換")
-    ap.add_argument("--gui", action="store_true", help="実行・設定タブのある画面を開く（通常起動）")
-    ap.add_argument("--ui", action="store_true", help="即実行し、進捗だけを tkinter の窓で表示する")
-    ap.add_argument("--only", action="append", help="この output 名だけ処理する（複数指定可）")
+    ap.add_argument("--web", action="store_true", help="ブラウザで画面を開く（引数なしの既定）")
+    ap.add_argument("--no-browser", action="store_true", help="--web でブラウザを自動で開かない")
+    ap.add_argument("--stop", action="store_true", help="起動中の画面（サーバー）を終了させる")
+    ap.add_argument("--run", action="store_true", help="画面を出さずにすぐ実行する（コンソール）")
+    ap.add_argument("--gui", action="store_true", help="旧画面（tkinter）を開く")
+    ap.add_argument("--ui", action="store_true", help="すぐ実行し、進捗だけを tkinter の窓で表示する")
+    ap.add_argument("--only", action="append", help="この output 名だけ処理する（--run を兼ねる。複数指定可）")
     ap.add_argument("--extract-mode", choices=["symnavi", "tsv_dir"], help="抽出方式を一時的に上書きする")
     ap.add_argument("--check-config", action="store_true", help="設定を検証して終了する")
     args = ap.parse_args(argv)
@@ -250,25 +229,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     paths = AppPaths(_read_app_id(app_root)).ensure()
     setup_logging(paths.logs)
 
+    app_id = _read_app_id(app_root)
+    if args.stop:
+        from .web.server import stop_running
+        return stop_running(paths, app_id)
     if args.gui:
         from .gui import run_gui
         return run_gui(app_root, paths)
+    batch = args.run or args.ui or args.check_config or bool(args.only) or bool(args.extract_mode)
+    if args.web or not batch:
+        from .web.server import serve
+        return serve(app_root, paths, app_id, open_browser=False if args.no_browser else None)
     try:
         s = load_settings(app_root, paths.base)
     except ConfigError as e:
-        if e.credentials_only and not args.ui and _is_interactive():
-            log.warning("SymNavi のログイン ID / パスワードが未登録です。ここで入力してください。")
-            if not _prompt_credentials(paths):
-                log.error("入力が取り消されました。")
-                return 2
-            try:
-                s = load_settings(app_root, paths.base)
-            except ConfigError as e2:
-                log.error("設定エラー:\n%s", e2)
-                return 2
-        else:
-            log.error("設定エラー:\n%s", e)
-            return 2
+        log.error("設定エラー:\n%s", e)
+        return 2
     if args.check_config:
         log.info("設定 OK: rne=%d backup=%d save_dir=%s mode=%s", len(s.rne_list), len(s.backup_list), s.output.save_dir, s.extract.mode)
         return 0

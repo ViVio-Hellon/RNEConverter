@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="app-token" content="{{TOKEN}}">
+<meta name="app-instance" content="{{INSTANCE}}">
+<meta name="app-version" content="{{VERSION}}">
+<title>RNE Converter</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">RNE</span>
+    <div>
+      <div class="name">RNE Converter</div>
+      <div class="sub">SymNavi の RNE → SQLite / CSV　<span id="ver"></span></div>
+    </div>
+  </div>
+  <div class="top-right">
+    <span id="conn" class="conn conn-ok" title="サーバーとの接続">接続中</span>
+    <button id="btn-shutdown" class="btn btn-ghost" type="button">ツールを終了</button>
+  </div>
+</header>
+
+<div id="banner" class="banner" hidden>
+  <span id="banner-text"></span>
+  <span class="banner-actions" id="banner-actions"></span>
+</div>
+
+<nav class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="run" aria-selected="true" id="tab-run">実行</button>
+  <button class="tab" role="tab" data-tab="settings" aria-selected="false" id="tab-settings">設定<span class="dot" id="dirty-dot" hidden title="保存していない変更があります"></span></button>
+  <button class="tab" role="tab" data-tab="log" aria-selected="false" id="tab-log">ログ</button>
+</nav>
+
+<main>
+<!-- ===================== 実行 ===================== -->
+<section class="panel" data-panel="run" id="panel-run">
+  <div class="grid2">
+    <div class="card">
+      <h2>いまの設定</h2>
+      <dl class="kv" id="summary"></dl>
+      <p class="hint">変更は「設定」タブで行います。</p>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>実行前の確認</h2>
+        <button id="btn-check" class="btn btn-small" type="button">確認し直す</button>
+      </div>
+      <ul class="checks" id="checks"><li class="muted">確認中…</li></ul>
+    </div>
+  </div>
+
+  <div class="card run-card">
+    <div class="run-actions">
+      <button id="btn-run" class="btn btn-primary" type="button">実行</button>
+      <button id="btn-cancel" class="btn btn-danger" type="button" disabled>中断</button>
+      <span class="stage" id="stage">待機中</span>
+      <span class="elapsed" id="elapsed"></span>
+    </div>
+    <div class="bar-label"><span>全体</span><span id="overall-pct">0%</span></div>
+    <div class="bar" role="progressbar" aria-label="全体の進捗" aria-valuemin="0" aria-valuemax="100" id="overall-bar"><div class="bar-fill" id="overall-fill"></div></div>
+    <div class="bar-label"><span id="current-text">　</span><span id="current-pct"></span></div>
+    <div class="bar bar-thin" role="progressbar" aria-label="現在の処理" aria-valuemin="0" aria-valuemax="100" id="current-bar"><div class="bar-fill" id="current-fill"></div></div>
+    <table class="items">
+      <thead><tr><th>出力名</th><th>状態</th><th>内容</th></tr></thead>
+      <tbody id="items"><tr><td colspan="3" class="muted">まだ実行していません</td></tr></tbody>
+    </table>
+    <p class="result" id="result" hidden></p>
+  </div>
+
+  <div class="card">
+    <h2>前回の実行</h2>
+    <div id="last-run" class="muted">記録はまだありません</div>
+  </div>
+</section>
+
+<!-- ===================== 設定 ===================== -->
+<section class="panel" data-panel="settings" id="panel-settings" hidden>
+  <form id="settings-form" autocomplete="off">
+  <div class="card">
+    <h2>出力先</h2>
+    <div class="field">
+      <label for="f-save_dir">配布先フォルダ</label>
+      <div class="with-btn"><input id="f-save_dir" data-k="output.save_dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="output.save_dir" data-pick-kind="dir">選ぶ…</button></div>
+      <p class="hint">ここに &lt;出力名&gt;.sqlite3（と .csv）を置きます。例: \\nlmsrvngy03\Read\【New】仕掛\台帳</p>
+    </div>
+    <div class="row3">
+      <div class="field"><label for="f-table_name">テーブル名</label><input id="f-table_name" data-k="output.table_name" type="text"></div>
+      <div class="field"><label for="f-csv_encoding">CSV の文字コード</label>
+        <select id="f-csv_encoding" data-k="output.csv_encoding"><option value="cp932">cp932（Excel でそのまま開ける）</option><option value="utf-8-sig">UTF-8（BOM 付き）</option></select></div>
+      <div class="field"><label for="f-keep_versions">差し替えできない時に残す世代数</label><input id="f-keep_versions" data-k="output.keep_versions" type="number" min="0" max="50"></div>
+    </div>
+    <div class="checks-inline">
+      <label><input type="checkbox" data-k="output.also_write_csv"> CSV も一緒に配布する（SQLite を読めない Excel / VBA 向け）</label>
+      <label><input type="checkbox" data-k="output.empty_as_null"> 空の値を NULL にする（オフ = 空文字のまま。現行の accdb と同じ）</label>
+      <label><input type="checkbox" data-k="lock.share_lock"> 配布中は共有フォルダにロックを置き、他の PC と同時に配布しない</label>
+      <label><input type="checkbox" data-k="output.also_write_local_copy"> 配布したファイルの控えをこの PC にも残す</label>
+    </div>
+    <details class="more"><summary>再試行の設定</summary>
+      <div class="row3">
+        <div class="field"><label for="f-replace_retries">差し替えの再試行回数</label><input id="f-replace_retries" data-k="output.replace_retries" type="number" min="1" max="100"></div>
+        <div class="field"><label for="f-replace_wait_sec">再試行の待ち秒数</label><input id="f-replace_wait_sec" data-k="output.replace_wait_sec" type="number" min="0" max="120" step="0.5"></div>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>参照先</h2>
+    <div class="field">
+      <label for="f-rne_dir">RNE ファイルのフォルダ</label>
+      <div class="with-btn"><input id="f-rne_dir" data-k="extract.rne_dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="extract.rne_dir" data-pick-kind="dir" data-pick-ext=".rne">選ぶ…</button></div>
+      <p class="hint" id="rne-dir-resolved"></p>
+    </div>
+    <div class="row3">
+      <div class="field"><label for="f-mode">抽出方式</label>
+        <select id="f-mode" data-k="extract.mode"><option value="symnavi">symnavi（SymNavi から抽出。通常）</option><option value="tsv_dir">tsv_dir（用意した TSV から。検証用）</option></select></div>
+      <div class="field"><label for="f-server">SymNavi サーバー名</label><input id="f-server" data-k="symnavi.server" type="text"></div>
+      <div class="field"><label for="f-sheet">SymNavi が出力するシート名</label><input id="f-sheet" data-k="symnavi.sheet_name" type="text"></div>
+    </div>
+    <div class="field">
+      <label for="f-exe">SymNavi.exe</label>
+      <div class="with-btn"><input id="f-exe" data-k="symnavi.exe" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="symnavi.exe" data-pick-kind="file" data-pick-ext=".exe">選ぶ…</button></div>
+    </div>
+    <details class="more"><summary>詳細（通常は変更不要）</summary>
+      <div class="field"><label for="f-tsv_dir">TSV フォルダ（抽出方式 tsv_dir のとき）</label>
+        <div class="with-btn"><input id="f-tsv_dir" data-k="extract.tsv_dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="extract.tsv_dir" data-pick-kind="dir" data-pick-ext=".tsv">選ぶ…</button></div></div>
+      <div class="row3">
+        <div class="field"><label for="f-args">SymNavi 起動オプション</label><input id="f-args" data-k="symnavi.args" type="text"></div>
+        <div class="field"><label for="f-wait">起動待ち秒数</label><input id="f-wait" data-k="symnavi.startup_wait_sec" type="number" min="1" max="600"></div>
+        <div class="field"><label for="f-dde">保存完了待ち秒数</label><input id="f-dde" data-k="symnavi.dde_timeout_sec" type="number" min="10" max="3600"></div>
+      </div>
+      <div class="field"><label for="f-cscript">cscript.exe（ACE が 32bit なら C:\Windows\SysWOW64\cscript.exe）</label>
+        <input id="f-cscript" data-k="cscript.path" type="text" spellcheck="false"></div>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>RNE 一覧</h2><button type="button" id="btn-add-rne" class="btn btn-small">行を追加</button></div>
+    <div class="table-wrap">
+    <table class="rne-table">
+      <thead><tr><th class="c-en">有効</th><th>RNE ファイル</th><th>出力名</th><th>キー列（カンマ区切り）</th><th></th></tr></thead>
+      <tbody id="rne-rows"></tbody>
+    </table>
+    </div>
+    <p class="hint">出力名が配布先のファイル名になります（例: SIKAHIKI → SIKAHIKI.sqlite3）。RNE ファイルは上の「RNE ファイルのフォルダ」から探します。</p>
+  </div>
+
+  <div class="card">
+    <h2>認証（SymNavi）</h2>
+    <div class="row3">
+      <div class="field"><label for="f-cred-id">ログイン ID</label><input id="f-cred-id" data-k="credentials.id" type="text" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="f-cred-pass">パスワード</label><input id="f-cred-pass" type="password" autocomplete="new-password" placeholder=""></div>
+      <div class="field field-end"><label class="inline"><input type="checkbox" id="f-cred-clear"> 登録済みのパスワードを消す</label></div>
+    </div>
+    <p class="hint" id="cred-hint"></p>
+  </div>
+  </form>
+
+  <div class="savebar">
+    <span id="save-state" class="save-state">変更はありません</span>
+    <button type="button" id="btn-discard" class="btn">変更を破棄</button>
+    <button type="button" id="btn-save" class="btn btn-primary">保存</button>
+  </div>
+</section>
+
+<!-- ===================== ログ ===================== -->
+<section class="panel" data-panel="log" id="panel-log" hidden>
+  <div class="card">
+    <div class="card-head">
+      <h2>ログ</h2>
+      <label class="inline"><input type="checkbox" id="log-follow" checked> 最新に追従</label>
+    </div>
+    <pre class="log" id="log"></pre>
+    <p class="hint" id="log-hint">この画面のログはツールを起動してからの分です。ファイルは %LOCALAPPDATA%\RNEConverter\logs にあります。</p>
+  </div>
+</section>
+</main>
+
+<!-- フォルダ / ファイル選択 -->
+<div class="modal" id="picker" hidden role="dialog" aria-modal="true" aria-labelledby="picker-title">
+  <div class="modal-box">
+    <div class="card-head"><h2 id="picker-title">フォルダを選ぶ</h2><button type="button" class="btn btn-small btn-ghost" id="picker-close">閉じる</button></div>
+    <div class="with-btn"><input id="picker-path" type="text" spellcheck="false"><button type="button" class="btn btn-small" id="picker-go">移動</button></div>
+    <ul class="picker-list" id="picker-list"></ul>
+    <p class="hint" id="picker-hint"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="picker-up">上のフォルダへ</button>
+      <button type="button" class="btn btn-primary" id="picker-choose">このフォルダを選ぶ</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

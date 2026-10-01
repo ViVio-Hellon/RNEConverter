@@ -1,6 +1,12 @@
 {
   "app_id": "RNEConverter",
   "display_name": "RNE Converter (SQLite)",
+  "server": {
+    "port": 8741,
+    "port_retry": 5,
+    "idle_exit_minutes": 30,
+    "open_browser": true
+  },
   "symnavi": {
     "exe": "C:\\NAVICL\\bin\\SymNavi.exe",
     "args": "-d -u",

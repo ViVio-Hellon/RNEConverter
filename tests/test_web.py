@@ -1,0 +1,274 @@
+"""ブラウザ画面のサーバー（API）の試験。実際にサーバーを立てて HTTP で叩く。
+
+複数タブ = 同じサーバーに複数のクライアントが同時にアクセスする状況として試す。
+"""
+import json
+import re
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from app import main as app_main
+from app.paths import AppPaths
+from app.web import server as web_server
+
+FIXTURE = Path(__file__).parent / "fixtures" / "SAMPLE.tsv"
+
+
+class Client:
+    """1 つのブラウザタブに相当する。"""
+
+    def __init__(self, url: str) -> None:
+        self.url = url.rstrip("/")
+        html = urllib.request.urlopen(self.url + "/", timeout=5).read().decode("utf-8")
+        self.token = re.search(r'name="app-token" content="([^"]+)"', html).group(1)
+        self.instance = re.search(r'name="app-instance" content="([^"]+)"', html).group(1)
+
+    def call(self, path, body=None, token=True, host=None):
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(self.url + path, data=data, method="POST" if body is not None else "GET")
+        if token:
+            req.add_header("X-App-Token", self.token)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if host:
+            req.add_header("Host", host)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8")
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {"raw": raw}
+
+
+class WebServerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.root = base / "app"
+        (self.root / "config").mkdir(parents=True)
+        (self.root / "rne").mkdir()
+        self.share = base / "share"
+        self.share.mkdir()
+        for n in ("A", "B"):
+            shutil.copy(FIXTURE, self.root / "rne" / f"{n}.tsv")
+            (self.root / "rne" / f"{n}.RNE").write_text("x", encoding="utf-8")
+        cfg = {"app_id": "RNEWebTest", "server": {"idle_exit_minutes": 30},
+               "extract": {"mode": "tsv_dir", "rne_dir": "{APP_ROOT}/rne", "tsv_dir": "{APP_ROOT}/rne"},
+               "output": {"save_dir": str(self.share), "replace_wait_sec": 0, "also_write_csv": True},
+               "symnavi": {"exe": "C:/NAVICL/bin/SymNavi.exe", "server": "SRV"}}
+        (self.root / "config" / "settings.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        (self.root / "config" / "rne_list.json").write_text(json.dumps(
+            [{"enabled": True, "rne": "A.RNE", "output": "A", "key_columns": ["引当番号"]},
+             {"enabled": True, "rne": "B.RNE", "output": "B"}], ensure_ascii=False), encoding="utf-8")
+        self.paths = AppPaths("RNEWebTest", base / "local").ensure()
+        self.slow = 0.0
+        orig = app_main.build_database
+
+        def slow_build(*a, **k):
+            time.sleep(self.slow)
+            return orig(*a, **k)
+
+        self.patch = mock.patch.object(app_main, "build_database", slow_build)
+        self.patch.start()
+        self.ready = threading.Event()
+        self.holder = {}
+        self.rc = {}
+        self.thread = threading.Thread(target=lambda: self.rc.setdefault("rc", web_server.serve(
+            self.root, self.paths, "RNEWebTest", open_browser=False, port=0, ready=self.ready, holder=self.holder)),
+            daemon=True)
+        self.thread.start()
+        self.assertTrue(self.ready.wait(10), "サーバーが起動しない")
+        self.url = self.holder["url"]
+        self.tab1 = Client(self.url)
+        self.tab2 = Client(self.url)
+
+    def tearDown(self):
+        app = self.holder.get("app")
+        if app and app.httpd:
+            app.request_shutdown("test")
+        self.thread.join(10)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def wait_done(self, client, timeout=30):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            code, s = client.call("/api/status?since=0")
+            if not s.get("running"):
+                return s
+            time.sleep(0.1)
+        self.fail("実行が終わらない")
+
+    # ---------- 安全 ----------
+    def test_health_and_security(self):
+        code, h = self.tab1.call("/api/health", token=False)
+        self.assertEqual((code, h["app_id"], h["ready"]), (200, "RNEWebTest", True))
+        code, body = self.tab1.call("/api/status", token=False)
+        self.assertEqual(code, 403)
+        self.assertTrue(body.get("reload"))
+        port = self.url.rsplit(":", 1)[1].strip("/")
+        code, _ = self.tab1.call("/api/health", token=False, host=f"evil.example:{port}")
+        self.assertEqual(code, 403)
+        self.assertEqual(self.tab1.token, self.tab2.token)
+
+    # ---------- 設定 ----------
+    def test_settings_conflict_between_tabs(self):
+        _, f1 = self.tab1.call("/api/settings")
+        _, f2 = self.tab2.call("/api/settings")
+        self.assertEqual(f1["revision"], f2["revision"])
+        self.assertEqual(set(f1["credentials"]), {"id", "has_password"})   # パスワードそのものは返さない
+        # タブ1が保存
+        f1["output"]["table_name"] = "仕掛X"
+        f1["credentials"] = {"id": "user1", "password": "pw1"}
+        code, r1 = self.tab1.call("/api/settings", body=f1)
+        self.assertEqual(code, 200, r1)
+        # タブ2は古い revision のまま保存 → 409（タブ1の変更を消さない）
+        f2["output"]["table_name"] = "仕掛Y"
+        code, r2 = self.tab2.call("/api/settings", body=f2)
+        self.assertEqual(code, 409)
+        self.assertEqual(r2["revision"], r1["revision"])
+        _, now = self.tab2.call("/api/settings")
+        self.assertEqual(now["output"]["table_name"], "仕掛X")
+        self.assertEqual(now["credentials"], {"id": "user1", "has_password": True})
+        # パスワード欄を空で保存しても消えない
+        now["output"]["table_name"] = "仕掛Z"
+        now["credentials"] = {"id": "user1"}
+        code, _ = self.tab2.call("/api/settings", body=now)
+        self.assertEqual(code, 200)
+        cred = json.loads((self.paths.base / "config" / "credentials.json").read_text(encoding="utf-8"))
+        self.assertEqual(cred, {"id": "user1", "pass": "pw1"})
+        # status の settings_revision で他のタブが変更に気づける
+        _, s = self.tab1.call("/api/status?since=0")
+        _, latest = self.tab1.call("/api/settings")
+        self.assertEqual(s["settings_revision"], latest["revision"])
+
+    def test_settings_validation(self):
+        _, f = self.tab1.call("/api/settings")
+        f["rne_list"].append({"enabled": True, "rne": "C.RNE", "output": "A"})
+        code, r = self.tab1.call("/api/settings", body=f)
+        self.assertEqual(code, 400)
+        self.assertIn("重複", r["error"])
+        _, f = self.tab1.call("/api/settings")
+        f["output"]["keep_versions"] = "abc"
+        code, r = self.tab1.call("/api/settings", body=f)
+        self.assertEqual(code, 400)
+
+    # ---------- 実行（複数タブ） ----------
+    def test_run_from_two_tabs(self):
+        self.slow = 0.6
+        code, r = self.tab1.call("/api/run", body={})
+        self.assertEqual(code, 202, r)
+        code, r = self.tab2.call("/api/run", body={})
+        self.assertEqual(code, 409)            # 2 本目は始めない
+        self.assertTrue(r["status"]["running"])
+        seen = set()
+        while True:
+            _, s1 = self.tab1.call("/api/status?since=0")
+            _, s2 = self.tab2.call("/api/status?since=0")
+            seen.add((s1["job_id"], s2["job_id"]))
+            if not s1["running"] and not s2["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(seen, {(1, 1)})       # どちらのタブも同じ実行を見ている
+        s = self.wait_done(self.tab2)
+        self.assertEqual(s["rc"], 0, s)
+        self.assertEqual(s["overall"], 100.0)
+        self.assertEqual({i["name"]: i["status"] for i in s["items"]}, {"A": "ok", "B": "ok"})
+        self.assertTrue((self.share / "A.sqlite3").exists() and (self.share / "B.csv").exists())
+        self.assertTrue(any("配布完了" in l["line"] for l in s["log"]))
+        self.assertEqual(s["last_run"]["errors"], [])
+        # 終わったあとは、もう一方のタブから再実行できる
+        code, _ = self.tab2.call("/api/run", body={})
+        self.assertEqual(code, 202)
+        self.assertEqual(self.wait_done(self.tab1)["job_id"], 2)
+
+    def test_log_since(self):
+        _, s = self.tab1.call("/api/status?since=0")
+        seq = s["log_seq"]
+        self.tab1.call("/api/run", body={})
+        self.wait_done(self.tab1)
+        _, s2 = self.tab1.call(f"/api/status?since={seq}")
+        self.assertTrue(all(l["seq"] > seq for l in s2["log"]))
+        self.assertTrue(s2["log"])
+
+    def test_cancel_from_other_tab(self):
+        self.slow = 1.0
+        self.tab1.call("/api/run", body={})
+        time.sleep(0.3)
+        code, r = self.tab2.call("/api/cancel", body={})
+        self.assertTrue(r["cancelled"])
+        s = self.wait_done(self.tab1)
+        self.assertEqual(s["rc"], 1)
+        self.assertIn("利用者が中断しました", s["last_run"]["errors"])
+
+    def test_run_blocked_by_checks(self):
+        _, f = self.tab1.call("/api/settings")
+        f["output"]["save_dir"] = str(self.share / "nowhere")
+        self.tab1.call("/api/settings", body=f)
+        code, r = self.tab1.call("/api/run", body={})
+        self.assertEqual(code, 400)
+        self.assertTrue(any(c["level"] == "error" and c["item"] == "出力先" for c in r["checks"]))
+        _, s = self.tab1.call("/api/status?since=0")
+        self.assertFalse(s["running"])
+        self.assertEqual(s["job_id"], 0)
+
+    def test_check_reports_missing_rne(self):
+        (self.root / "rne" / "B.tsv").unlink()
+        _, r = self.tab1.call("/api/check")
+        by = {c["item"]: c["level"] for c in r["checks"]}
+        self.assertEqual(by["A"], "ok")
+        self.assertEqual(by["B"], "warn")
+
+    def test_fs_listing(self):
+        code, r = self.tab1.call("/api/fs?path=" + urllib.request.quote(str(self.root / "rne")) + "&ext=.rne")
+        self.assertEqual(code, 200)
+        self.assertEqual(r["files"], ["A.RNE", "B.RNE"])
+        code, r = self.tab1.call("/api/fs?path=" + urllib.request.quote(str(self.root / "nai")))
+        self.assertEqual(code, 400)
+
+    # ---------- 多重起動・終了 ----------
+    def test_second_launch_reuses_running_server(self):
+        rc = web_server.serve(self.root, self.paths, "RNEWebTest", open_browser=False, port=0)
+        self.assertEqual(rc, 0)
+        code, h = self.tab1.call("/api/health", token=False)
+        self.assertEqual(code, 200)                  # 元のサーバーは生きている
+        self.assertEqual(h["instance"], self.tab1.instance)
+
+    def test_shutdown_refuses_while_running_then_force(self):
+        self.slow = 1.0
+        self.tab1.call("/api/run", body={})
+        code, r = self.tab2.call("/api/shutdown", body={})
+        self.assertEqual(code, 409)
+        code, r = self.tab2.call("/api/shutdown", body={"force": True})
+        self.assertEqual(code, 200)
+        self.thread.join(20)
+        self.assertFalse(self.thread.is_alive())
+        self.assertFalse((self.paths.runtime / "server.json").exists())
+        self.assertFalse((self.paths.runtime / "web.lock").exists())
+
+    def test_idle_exit(self):
+        app = self.holder["app"]
+        app.idle_exit_sec = 1
+        app.last_seen = time.time() - 10
+        # idle_watch は 15 秒ごとなので、ここでは判定だけ直接呼ぶ
+        with mock.patch("time.sleep", lambda s: None):
+            t = threading.Thread(target=app.idle_watch, daemon=True)
+            t.start()
+            t.join(5)
+        self.thread.join(10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(app.shutdown_reason, "idle")
+
+
+if __name__ == "__main__":
+    unittest.main()

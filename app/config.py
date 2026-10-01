@@ -207,8 +207,8 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
             cred_missing = True
             where = str(cred_file) if cred_file else "%LOCALAPPDATA%\\RNEConverter\\config\\credentials.json"
             errors.append("SymNavi のログイン ID / パスワードが登録されていません。\n"
-                          "  登録方法: Start.vbs で画面を開き「設定」タブ →「認証」に入力して「保存」\n"
-                          "         （start.bat から実行した場合はその場で入力できます）\n"
+                          "  登録方法: Start.vbs（または引数なしの start.bat）でブラウザの画面を開き、\n"
+                          "           「設定」タブ →「認証」に入力して「保存」\n"
                           f"  保存先  : {where}\n"
                           "  または環境変数 RNE_SYMNAVI_ID / RNE_SYMNAVI_PASS")
     if errors:

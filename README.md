@@ -61,13 +61,30 @@ RNEConverter/
    - `config/credentials.example.json` を `%LOCALAPPDATA%\RNEConverter\config\credentials.json` にコピーして値を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）
 5. `start.bat --check-config` で設定を検証する。
 
-## 実行
+## 実行（ブラウザの画面）
 
-- 通常: `Start.vbs` をダブルクリック → 「実行」タブと「設定」タブのある画面が開く（`start_app.py --gui`）。
-  - 実行タブ: 現在の出力先・参照先の要約、実行ボタン、進捗（全体バー／現在の処理バー／経過時間／RNE ごとの状態一覧）、ログ。抽出中は VBScript の出力（接続、保存待ち、xls 読込行数）を逐次表示し、SQLite 書込は 500 行ごとに進みを出す。
-  - 設定タブ: 出力先（配布先フォルダ、テーブル名、空値、再試行、CSV 併出力）／参照先（RNE フォルダ、抽出方式、SymNavi.exe、サーバー名、cscript）／RNE 一覧（追加・編集・削除・有効切替）／認証（ID・パスワード）。保存すると `config/settings.json`・`config/rne_list.json`・`%LOCALAPPDATA%\RNEConverter\config\credentials.json` に書き込み、設定を検証する。
-- 診断: `start.bat`（コンソールが残る）。`--only SIKAHIKINOW` で 1 本だけ、`--extract-mode tsv_dir` で SymNavi なしに `rne/<output>.tsv` から変換、`--ui` で画面なしに即実行して進捗窓だけ表示。
-- 終了コード: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は `%LOCALAPPDATA%\RNEConverter\logs\` と `runtime\last_run.json`。
+- 通常: `Start.vbs` をダブルクリック → ブラウザで画面が開く（`http://127.0.0.1:8741/`）。
+  - **実行タブ**: いまの設定の要約、実行前の確認（RNE が見つかるか、配布先に書けるか、認証が登録済みか）、実行・中断、全体と現在処理の進捗、RNE ごとの状態、前回の結果。
+  - **設定タブ**: 出力先（配布先フォルダ、CSV 併出力、空値の扱いなど）／参照先（RNE フォルダ、抽出方式、SymNavi.exe、サーバー名）／RNE 一覧（追加・削除・ファイル選択）／認証（ID・パスワード）。フォルダとファイルは「選ぶ…」で選べる。パスワードは画面に表示しない。
+  - **ログタブ**: 起動してからのログ。
+- 診断: `start.bat`（同じ画面を開き、コンソールにもログを出す）。`start.bat --run` で画面なしにすぐ実行、`--only SIKAHIKI` で 1 本だけ、`--check-config` で設定の検証だけ。
+- 終了: 画面右上の「ツールを終了」、または `stop.bat`。画面から 30 分問い合わせが無く、実行もしていなければ自動で終わる（`settings.json` の `server.idle_exit_minutes`）。
+- 終了コード（start.bat --run）: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は `%LOCALAPPDATA%\RNEConverter\logs\` と `runtime\last_run.json`。
+
+### 複数タブ・2 重起動・放置の扱い
+
+| 場面 | 挙動 |
+|---|---|
+| Start.vbs を 2 回実行 | 新しいサーバーは立てず、動いている画面をブラウザで開く |
+| 同じ画面をタブ 2 つ以上で開く | 実行状態はサーバーに 1 つ。どのタブも同じ進捗を表示する |
+| 実行中に別のタブで「実行」 | 2 本目は始めない（409）。今の実行の進捗を見せる |
+| 別のタブで中断 | どのタブからでも中断できる |
+| 別のタブが設定を保存 | 未編集のタブは自動で読み直す。編集中のタブには知らせ、古いまま保存しようとしたら拒否する（上書きで消さない） |
+| 実行中に設定を保存 | 保存できる。実行中の処理は開始時の設定のまま、次の実行から新しい設定 |
+| タブを閉じる | 実行はサーバーで続く。開き直せば進捗が見える |
+| ツールを終了・再起動 | 開いているタブは「切断」と出して再接続を試み、再起動後は自動で読み直す（未保存の変更がある時は知らせる） |
+| 長時間放置 | 接続を持ち続けない（実行のたびに開閉）。問い合わせが無ければ自動終了 |
+| 安全 | 127.0.0.1 のみで待ち受け、起動ごとのトークンが無い操作は拒否する |
 
 ## 出力
 
@@ -126,7 +143,17 @@ python tools\accdb_to_sqlite.py --accdb \\srv\share\SIKAHIKINOW.accdb --out SIKA
 `tests/manual/` に、仮想ディスプレイ（Linux は `xvfb-run -a`）または実機で動かす画面のチェックがあります。
 
 - `gui_smoke_check.py`: 設定タブの保存 → JSON 反映、実行タブの実行 → sqlite3 / csv の配布、窓の 2 重起動ロック
-- `gui_tabs_check.py`: 実行中に設定タブへ切り替えて保存・再実行ボタン連打・再読込をしても、進捗と完了通知が届き、実行中の処理は開始時の設定で完了し、次の実行から新しい設定が使われることを確認
+- `gui_tabs_check.py`: 旧画面（tkinter、`--gui`）で、実行中に設定タブへ切り替えて保存・再実行ボタン連打・再読込をしても進捗と完了通知が届くことを確認
+
+ブラウザ画面の試験:
+
+- `tests/test_web.py`（単体テストに含まれる）: サーバーを立てて API を 2 つのクライアント（= 2 タブ）から叩く。実行の重複拒否、設定の競合、中断、2 重起動、終了、自動終了、トークンと Host の確認。
+- `tests/browser/two_tabs.js`: 実際の Chromium でタブを 2 つ開いて操作する（Node.js と playwright が必要。ツール本体には不要）。
+
+```
+python tests\browser\prepare.py C:\temp\rne_webtest
+node tests\browser\two_tabs.js C:\temp\rne_webtest
+```
 
 ## 設計上の判断（確認事項への対応）
 

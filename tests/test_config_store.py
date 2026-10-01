@@ -84,56 +84,22 @@ class CredentialsMessageTest(unittest.TestCase):
                         os.environ[k] = v
 
 
-class CredentialsPromptTest(unittest.TestCase):
-    """start.bat で未登録なら、その場で聞いて保存し、そのまま続行する。"""
+class CredentialsCliTest(unittest.TestCase):
+    """コンソール実行（--run 等）では ID/PASS を聞かず、画面での登録を案内して 2 で終わる。"""
 
-    def _setup(self, d, app_id):
+    def test_cli_reports_and_exits_2(self):
         import json as _json
-        root = Path(d) / "app"; (root / "config").mkdir(parents=True)
-        (root / "config" / "settings.json").write_text(_json.dumps({"app_id": app_id, "output": {"save_dir": "/x"}, "extract": {"mode": "symnavi"}}), encoding="utf-8")
-        (root / "config" / "rne_list.json").write_text(_json.dumps([{"rne": "A.RNE", "output": "A"}]), encoding="utf-8")
-        import os
-        env = {k: v for k, v in os.environ.items() if k not in ("RNE_SYMNAVI_ID", "RNE_SYMNAVI_PASS")}
-        env["LOCALAPPDATA"] = str(Path(d) / "local")
-        return root, env
-
-    def test_console_prompt_saves_and_continues(self):
         import os
         from unittest import mock
         from app import main as app_main
         from app.paths import AppPaths
         with tempfile.TemporaryDirectory() as d:
-            root, env = self._setup(d, "RNEPromptTest")
+            root = Path(d) / "app"; (root / "config").mkdir(parents=True)
+            (root / "config" / "settings.json").write_text(_json.dumps({"app_id": "RNECliTest", "output": {"save_dir": "/x"}, "extract": {"mode": "symnavi"}}), encoding="utf-8")
+            (root / "config" / "rne_list.json").write_text(_json.dumps([{"rne": "A.RNE", "output": "A"}]), encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k not in ("RNE_SYMNAVI_ID", "RNE_SYMNAVI_PASS")}
+            env["LOCALAPPDATA"] = str(Path(d) / "local")
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(AppPaths, "app_root", staticmethod(lambda: root)), \
-                 mock.patch.object(app_main, "_is_interactive", lambda: True), \
-                 mock.patch("builtins.input", lambda prompt="": "user1"), \
-                 mock.patch("getpass.getpass", lambda prompt="": "pw1"):
-                rc = app_main.main(["--check-config"])
-            self.assertEqual(rc, 0)
-            self.assertEqual(config_store.load_credentials(Path(d) / "local" / "RNEPromptTest"), {"id": "user1", "pass": "pw1"})
-
-    def test_cancelled_prompt_returns_2(self):
-        import os
-        from unittest import mock
-        from app import main as app_main
-        from app.paths import AppPaths
-        with tempfile.TemporaryDirectory() as d:
-            root, env = self._setup(d, "RNEPromptTest3")
-            with mock.patch.dict(os.environ, env, clear=True), \
-                 mock.patch.object(AppPaths, "app_root", staticmethod(lambda: root)), \
-                 mock.patch.object(app_main, "_is_interactive", lambda: True), \
-                 mock.patch("builtins.input", lambda prompt="": ""):
-                self.assertEqual(app_main.main(["--check-config"]), 2)
-
-    def test_non_interactive_reports_error(self):
-        import os
-        from unittest import mock
-        from app import main as app_main
-        from app.paths import AppPaths
-        with tempfile.TemporaryDirectory() as d:
-            root, env = self._setup(d, "RNEPromptTest2")
-            with mock.patch.dict(os.environ, env, clear=True), \
-                 mock.patch.object(AppPaths, "app_root", staticmethod(lambda: root)), \
-                 mock.patch.object(app_main, "_is_interactive", lambda: False):
+                 mock.patch("builtins.input", side_effect=AssertionError("聞いてはいけない")):
                 self.assertEqual(app_main.main(["--check-config"]), 2)

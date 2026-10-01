@@ -1,10 +1,10 @@
 @echo off
-rem start.bat - diagnostic launcher (console stays open, arguments are passed through)
+rem start.bat - diagnostic launcher. Same app as Start.vbs, but this console stays open for logs.
+rem   start.bat                     open the browser screen (Run / Settings / Log tabs)
+rem   start.bat --run               run now without the screen (console only)
+rem   start.bat --only SIKAHIKI     run one output now (SIKAHIKI / SIKALOT / SIKAODR)
 rem   start.bat --check-config      validate configuration only
-rem   start.bat --only SIKAHIKI     process one RNE (output name: SIKAHIKI / SIKALOT / SIKAODR)
-rem   start.bat --gui               open the window (Run / Settings tabs) with this console kept for logs
-rem   If the SymNavi ID / password is not registered yet, you are asked for it here and it is saved.
-rem   start.bat --extract-mode tsv_dir   use pre-extracted TSV files (no SymNavi)
+rem   start.bat --no-browser        start the screen server without opening a browser
 setlocal
 cd /d "%~dp0"
 set PY=python
