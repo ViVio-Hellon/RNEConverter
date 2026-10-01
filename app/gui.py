@@ -452,7 +452,7 @@ class App(tk.Tk):
         setv("symnavi_args", sy.get("args", "-d -u"))
         setv("sheet_name", sy.get("sheet_name", "Page1"))
         setv("startup_wait_sec", str(sy.get("startup_wait_sec", 30)))
-        setv("dde_timeout_sec", str(sy.get("dde_timeout_sec", 300)))
+        setv("dde_timeout_sec", str(sy.get("dde_timeout_sec", 120)))
         setv("cscript", cs.get("path", ""))
         cred = config_store.load_credentials(self.paths.base)
         setv("cred_id", cred["id"])
@@ -532,7 +532,7 @@ class App(tk.Tk):
                 "args": g("symnavi_args").strip(),
                 "sheet_name": g("sheet_name").strip() or "Page1",
                 "startup_wait_sec": num("startup_wait_sec", int, 30),
-                "dde_timeout_sec": num("dde_timeout_sec", int, 300),
+                "dde_timeout_sec": num("dde_timeout_sec", int, 120),
             },
             "cscript": {"path": g("cscript").strip()},
         }

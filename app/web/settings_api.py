@@ -66,7 +66,7 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
             "args": sy.get("args", "-d -u"),
             "sheet_name": sy.get("sheet_name", "Page1"),
             "startup_wait_sec": sy.get("startup_wait_sec", 30),
-            "dde_timeout_sec": sy.get("dde_timeout_sec", 300),
+            "dde_timeout_sec": sy.get("dde_timeout_sec", 120),
         },
         "cscript": {"path": cs.get("path", r"C:\Windows\System32\cscript.exe")},
         "rne_list": config_store.load_raw_rne_list(app_root),
@@ -140,7 +140,7 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "args": _text(sy.get("args")) or "-d -u",
             "sheet_name": _text(sy.get("sheet_name")) or "Page1",
             "startup_wait_sec": _int(sy.get("startup_wait_sec", 30), "起動待ち秒数", 1, 600),
-            "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 300), "保存完了待ち秒数", 10, 3600),
+            "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 120), "保存完了待ち秒数", 10, 3600),
         },
         "cscript": {"path": _text(cs.get("path"))},
     }

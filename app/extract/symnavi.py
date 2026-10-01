@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 
 VBS_DIR = Path(__file__).resolve().parent / "vbs"
 
+# この秒数を過ぎても SymNavi の結果が届かなければ、画面で確認を促す（旧 VBA では 15〜30 秒ほど）
+SLOW_HINT_SEC = 60
+
 # 実行中の子プロセス（SymNavi / cscript）。窓を閉じられた・中断されたときに必ず終了させる
 _children: "set[subprocess.Popen]" = set()
 
@@ -232,8 +235,11 @@ class SymNaviExtractor(Extractor):
                 elif line.startswith("wait "):
                     sec, limit = int(kv.get("sec", 0)), max(1, int(kv.get("limit", 1)))
                     seen.update(kv)
-                    report(0.22 + 0.30 * min(1.0, sec / limit),
-                           f"SymNavi の結果を待っています（{sec} 秒 / 上限 {limit} 秒）")
+                    text = f"SymNavi の結果を待っています（{sec} 秒 / 上限 {limit} 秒）"
+                    if sec >= SLOW_HINT_SEC:
+                        # 旧 VBA では SIKALOT でも 15〜30 秒ほど。倍を超えたら、止まっている可能性を知らせる
+                        text += "。通常より時間がかかっています。タスクバーの SymNavi に確認画面が出ていないか見てください"
+                    report(0.22 + 0.30 * min(1.0, sec / limit), text)
                 elif line.startswith("found workbook"):
                     report(0.55, "SymNavi の結果を Excel から受け取りました")
                 elif line.startswith("output ok"):

@@ -67,7 +67,10 @@ class SymNaviExtractTest(unittest.TestCase):
         self.assertEqual(dde_args[6], "Page1")                            # シート名を渡す
         texts = [t for _, t in calls]
         self.assertIn("SymNavi に接続しました", texts)
-        self.assertIn("SymNavi の結果を待っています（60 秒 / 上限 300 秒）", texts)
+        self.assertIn("SymNavi の結果を待っています（5 秒 / 上限 300 秒）", texts)
+        slow = [x for x in texts if x.startswith("SymNavi の結果を待っています（60 秒")]
+        self.assertEqual(len(slow), 1)
+        self.assertIn("通常より時間がかかっています", slow[0])         # 60 秒を過ぎたら案内
         self.assertIn("SymNavi の結果を Excel から受け取りました", texts)
         fracs = [f for f, _ in calls if f is not None]
         self.assertEqual(fracs, sorted(fracs), "進み具合が逆戻りしている")

@@ -16,7 +16,7 @@
     "sheet_name": "Page1",
     "process_name": "SymNavi.exe",
     "startup_wait_sec": 30,
-    "dde_timeout_sec": 300
+    "dde_timeout_sec": 120
   },
   "cscript": {
     "path": "C:\\Windows\\System32\\cscript.exe",

@@ -36,7 +36,7 @@ class SymNaviConfig:
     sheet_name: str = "Page1"
     process_name: str = "SymNavi.exe"
     startup_wait_sec: int = 20
-    dde_timeout_sec: int = 180
+    dde_timeout_sec: int = 120
 
 
 @dataclass
