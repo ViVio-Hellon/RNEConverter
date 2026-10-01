@@ -55,7 +55,10 @@ RNEConverter/
 2. `rne/` に RNE ファイルを置き、`config/rne_list.json` の `rne` / `output` / `key_columns` を合わせる。
 3. `config/settings.json` の `output.save_dir`（配布先の共有フォルダ）と `symnavi.*` を確認する。
    ACE OLEDB が 32bit の場合は `cscript.path` を `C:\Windows\SysWOW64\cscript.exe` にする。
-4. `config/credentials.example.json` を `%LOCALAPPDATA%\RNEConverter\config\credentials.json` にコピーして SymNavi の ID / PASS を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）。
+4. SymNavi の ID / パスワードを登録する。どれか 1 つでよい。
+   - `Start.vbs` で画面を開き「設定」タブ →「認証」に入力して「保存」
+   - `start.bat` を実行すると、未登録ならその場で聞かれる（パスワードは画面に出ない）
+   - `config/credentials.example.json` を `%LOCALAPPDATA%\RNEConverter\config\credentials.json` にコピーして値を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）
 5. `start.bat --check-config` で設定を検証する。
 
 ## 実行

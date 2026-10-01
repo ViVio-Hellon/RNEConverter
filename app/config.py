@@ -19,7 +19,11 @@ from typing import Any, Dict, List, Optional
 
 
 class ConfigError(Exception):
-    pass
+    """設定の誤り。credentials_only=True なら「SymNavi の ID/PASS が無い」だけが理由。"""
+
+    def __init__(self, message: str, credentials_only: bool = False) -> None:
+        super().__init__(message)
+        self.credentials_only = credentials_only
 
 
 @dataclass
@@ -169,12 +173,13 @@ def load_settings(app_root: Path, local_base: Path) -> Settings:
         cred["pass"] = os.environ["RNE_SYMNAVI_PASS"]
     s.credentials = cred
 
-    validate(s)
+    validate(s, cred_file)
     return s
 
 
-def validate(s: Settings) -> None:
+def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
     errors: List[str] = []
+    cred_missing = False
     if not s.output.save_dir:
         errors.append("output.save_dir が未設定です")
     if s.output.journal_mode.upper() not in ("DELETE", "TRUNCATE", "PERSIST", "MEMORY", "WAL", "OFF"):
@@ -199,6 +204,12 @@ def validate(s: Settings) -> None:
                 errors.append(f"type_overrides の型が不正です: {r.output}.{col}={t}")
     if s.extract.mode == "symnavi" and any(r.enabled for r in s.rne_list):
         if not s.credentials.get("id") or not s.credentials.get("pass"):
-            errors.append("SymNavi の認証情報がありません（credentials.json か環境変数 RNE_SYMNAVI_ID / RNE_SYMNAVI_PASS）")
+            cred_missing = True
+            where = str(cred_file) if cred_file else "%LOCALAPPDATA%\\RNEConverter\\config\\credentials.json"
+            errors.append("SymNavi のログイン ID / パスワードが登録されていません。\n"
+                          "  登録方法: Start.vbs で画面を開き「設定」タブ →「認証」に入力して「保存」\n"
+                          "         （start.bat から実行した場合はその場で入力できます）\n"
+                          f"  保存先  : {where}\n"
+                          "  または環境変数 RNE_SYMNAVI_ID / RNE_SYMNAVI_PASS")
     if errors:
-        raise ConfigError("\n".join(errors))
+        raise ConfigError("\n".join(errors), credentials_only=(cred_missing and len(errors) == 1))
