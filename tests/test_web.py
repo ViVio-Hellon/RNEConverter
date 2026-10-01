@@ -236,6 +236,62 @@ class WebServerTest(unittest.TestCase):
         code, r = self.tab1.call("/api/fs?path=" + urllib.request.quote(str(self.root / "nai")))
         self.assertEqual(code, 400)
 
+    # ---------- 起動の速さ・進み具合 ----------
+    def test_boot_state_reaches_100_with_url(self):
+        js = (self.paths.runtime / "boot_state.js").read_text(encoding="utf-8")
+        data = json.loads(js[js.index("(") + 1: js.rindex(")")])
+        self.assertEqual((data["pct"], data["url"]), (100, self.url))
+        self.assertEqual(data["error"], "")
+
+    def test_local_probe_ignores_proxy_settings(self):
+        import os
+        # 社内プロキシが 127.0.0.1 を除外していない状況（プロキシは届かない先）
+        dead = {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, dead):
+            t0 = time.time()
+            info = web_server._probe(self.url, "RNEWebTest")
+            self.assertIsNotNone(info)
+            self.assertLess(time.time() - t0, 1.0)
+            # 素の urllib はプロキシへ行って失敗する（直す前の動き）
+            with self.assertRaises(Exception):
+                urllib.request.build_opener().open(self.url + "api/health", timeout=1)
+
+    def test_second_launch_reports_ready_to_waiting_screen(self):
+        (self.paths.runtime / "boot_state.js").unlink()
+        rc = web_server.serve(self.root, self.paths, "RNEWebTest", open_browser=False, port=0)
+        self.assertEqual(rc, 0)
+        js = (self.paths.runtime / "boot_state.js").read_text(encoding="utf-8")
+        self.assertIn('"pct": 100', js)
+        self.assertIn(self.url, js)
+
+    # ---------- RNE ファイルの指定 ----------
+    def test_resolve_rne_rows(self):
+        absolute = str(self.root / "rne" / "B.RNE")
+        code, r = self.tab1.call("/api/rne/resolve", body={"rne_dir": "{APP_ROOT}/rne",
+                                                           "rows": ["A.RNE", "NAI.RNE", absolute, ""]})
+        self.assertEqual(code, 200)
+        self.assertEqual([i["state"] for i in r["items"]], ["ok", "missing", "ok", "empty"])
+        self.assertEqual(r["items"][0]["path"], str(self.root / "rne" / "A.RNE"))
+        self.assertEqual(r["items"][2]["path"], absolute)          # フルパスはそのまま
+        # 保存前の RNE フォルダでも確かめられる
+        other = self.root / "other"
+        other.mkdir()
+        (other / "A.RNE").write_text("x", encoding="utf-8")
+        _, r = self.tab1.call("/api/rne/resolve", body={"rne_dir": str(other), "rows": ["A.RNE", "B.RNE"]})
+        self.assertEqual([i["state"] for i in r["items"]], ["ok", "missing"])
+
+    def test_run_uses_full_path_rne(self):
+        # 別フォルダの RNE をフルパスで指定しても実行できる（tsv_dir では出力名の TSV を読む）
+        _, f = self.tab1.call("/api/settings")
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "X.RNE").write_text("x", encoding="utf-8")
+        f["rne_list"][0]["rne"] = str(elsewhere / "X.RNE")
+        code, _ = self.tab1.call("/api/settings", body=f)
+        self.assertEqual(code, 200)
+        _, chk = self.tab1.call("/api/check")
+        self.assertTrue(any(c["item"] == "A" and c["level"] == "ok" for c in chk["checks"]), chk)
+
     # ---------- データ確認 ----------
     def test_data_check(self):
         _, lst = self.tab1.call("/api/data/list")

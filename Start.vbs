@@ -1,8 +1,10 @@
 ' Start.vbs - normal launcher (no console window). ASCII only.
-' Runs start_app.py (browser screen: Run / Settings / Log tabs) with pythonw.exe. To pin a specific Python, write its full path
-' into config\python_path.txt (one line, e.g. C:\Python312\pythonw.exe).
+' 1. Shows the waiting screen at once (copies app\web\static\loading.html to %LOCALAPPDATA%\RNEConverter\runtime\ and opens it).
+' 2. Starts start_app.py with pythonw.exe. Python writes its progress to runtime\boot_state.js,
+'    and the waiting screen moves to the app screen (http://127.0.0.1:.../) when it is ready.
+' To pin a specific Python, write its full path into config\python_path.txt (e.g. C:\Python312\pythonw.exe).
 Option Explicit
-Dim fso, sh, root, py, script, cmd, f
+Dim fso, sh, root, py, script, cmd, f, localDir, base, rt, loading
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
@@ -12,7 +14,28 @@ If fso.FileExists(root & "\config\python_path.txt") Then
   If Not f.AtEndOfStream Then py = Trim(f.ReadLine)
   f.Close
 End If
+
+' --- waiting screen ---
+localDir = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%")
+base = localDir & "\RNEConverter"
+rt = base & "\runtime"
+On Error Resume Next
+If Not fso.FolderExists(base) Then fso.CreateFolder base
+If Not fso.FolderExists(rt) Then fso.CreateFolder rt
+If fso.FileExists(rt & "\boot_state.js") Then fso.DeleteFile rt & "\boot_state.js", True
+loading = rt & "\loading.html"
+fso.CopyFile root & "\app\web\static\loading.html", loading, True
+If Err.Number = 0 Then sh.Run Chr(34) & loading & Chr(34), 1, False
+Err.Clear
+On Error GoTo 0
+
+' --- app (the waiting screen opens the app screen, so Python does not open another browser tab) ---
 script = root & "\start_app.py"
 sh.CurrentDirectory = root
-cmd = """" & py & """ """ & script & """"
+cmd = Chr(34) & py & Chr(34) & " " & Chr(34) & script & Chr(34) & " --no-browser"
+On Error Resume Next
 sh.Run cmd, 0, False
+If Err.Number <> 0 Then
+  MsgBox "Python could not be started: " & py & vbCrLf & Err.Description & vbCrLf & vbCrLf & _
+         "Install Python 3.8+ or write the full path of pythonw.exe into config\python_path.txt", 16, "RNE Converter"
+End If

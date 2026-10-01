@@ -68,3 +68,35 @@ class CancelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetworkCheckTimeoutTest(unittest.TestCase):
+    def test_slow_share_does_not_block_checks(self):
+        import time as _time
+        from app.web import checks
+        t0 = _time.time()
+        with self.assertRaises(checks._TimedOut):
+            checks._within(lambda: _time.sleep(2), timeout=0.2)
+        self.assertLess(_time.time() - t0, 1.0)
+        self.assertEqual(checks._within(lambda: 5, timeout=1), 5)
+
+    def test_resolve_rne(self):
+        from app.web.checks import resolve_rne
+        base = Path("/x/rne")
+        self.assertEqual(resolve_rne(base, "A.RNE"), base / "A.RNE")
+        self.assertEqual(str(resolve_rne(base, "/y/B.RNE")), "/y/B.RNE")
+        self.assertEqual(str(resolve_rne(base, r"\\srv\share\C.RNE")), r"\\srv\share\C.RNE")
+        self.assertEqual(str(resolve_rne(base, r"D:\rne\D.RNE")), r"D:\rne\D.RNE")
+
+
+class BootStateTest(unittest.TestCase):
+    def test_write_and_overwrite(self):
+        import json as _json
+        from app import bootstate
+        with tempfile.TemporaryDirectory() as d:
+            bootstate.write("アプリを読み込んでいます", 25, directory=Path(d))
+            bootstate.write("起動しました", 100, url="http://127.0.0.1:8741/", directory=Path(d))
+            js = (Path(d) / "boot_state.js").read_text(encoding="utf-8")
+            data = _json.loads(js[js.index("(") + 1: js.rindex(")")])
+            self.assertEqual((data["stage"], data["pct"]), ("起動しました", 100))
+            self.assertEqual(list(Path(d).glob("*.tmp")), [])

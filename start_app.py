@@ -22,10 +22,14 @@ def main() -> int:
     if local:
         sys.pycache_prefix = str(Path(local) / "RNEConverter" / "pycache")
     sys.path.insert(0, str(root))
+    from app import bootstate  # 軽い（標準ライブラリだけ）。待機画面に段階を知らせる
+    bootstate.write("アプリを読み込んでいます", 25)
     try:
         from app.main import main as app_main
     except Exception as e:  # noqa: BLE001
-        print(f"アプリの読込に失敗しました: {type(e).__name__}: {e}")
+        msg = f"アプリの読込に失敗しました: {type(e).__name__}: {e}"
+        print(msg)
+        bootstate.write("起動できませんでした", 25, error=msg)
         return 2
     return app_main()
 

@@ -92,6 +92,7 @@
     $("cred-hint").textContent = `保存先: ${form.resolved.credentials_file}（この PC のユーザー領域。パスワードは画面に表示しません）`;
     $("rne-dir-resolved").textContent = `実際のフォルダ: ${form.resolved.rne_dir}`;
     renderRneRows(form.rne_list);
+    checkRneFiles();
   }
 
   function renderRneRows(list) {
@@ -102,16 +103,24 @@
   function rneRow(r) {
     const tr = el("tr");
     const c1 = el("td", "c-en"); const en = el("input"); en.type = "checkbox"; en.checked = r.enabled !== false; en.dataset.f = "enabled"; en.setAttribute("aria-label", "有効"); c1.appendChild(en);
-    const c2 = el("td"); const wrap = el("div", "rne-file");
-    const rne = el("input"); rne.type = "text"; rne.value = r.rne || ""; rne.dataset.f = "rne"; rne.placeholder = "例: SIKAHIKINOW.RNE"; rne.spellcheck = false;
+    const c2 = el("td"); const cell = el("div", "rne-cell"); const wrap = el("div", "rne-file");
+    const rne = el("input"); rne.type = "text"; rne.value = r.rne || ""; rne.dataset.f = "rne"; rne.placeholder = "例: SIKAHIKINOW.RNE または C:\\…\\SIKAHIKINOW.RNE"; rne.spellcheck = false;
     const pick = el("button", "btn btn-small", "選ぶ…"); pick.type = "button";
-    pick.addEventListener("click", () => openPicker({ kind: "file", ext: ".rne", start: currentRneDir(), onChoose: (p) => {
-      const dir = currentRneDir().replace(/[\\/]+$/, "");
-      rne.value = p.toLowerCase().startsWith(dir.toLowerCase() + "\\") || p.toLowerCase().startsWith(dir.toLowerCase() + "/") ? p.slice(dir.length + 1) : p;
-      if (!out.value) out.value = rne.value.replace(/^.*[\\/]/, "").replace(/\.rne$/i, "").replace(/NOW$/i, "");
-      markDirty();
-    } }));
-    wrap.append(rne, pick); c2.appendChild(wrap);
+    const status = el("div", "rne-status"); status.dataset.f = "status";
+    pick.addEventListener("click", () => {
+      // いま入っているファイルのフォルダから開く（無ければ RNE フォルダ）
+      const known = status.dataset.path || "";
+      const start = known ? known.replace(/[\\/][^\\/]*$/, "") : currentRneDir();
+      openPicker({ kind: "file", ext: ".rne", start, onChoose: (p) => {
+        const dir = currentRneDir().replace(/[\\/]+$/, "");
+        const inside = p.toLowerCase().startsWith(dir.toLowerCase() + "\\") || p.toLowerCase().startsWith(dir.toLowerCase() + "/");
+        rne.value = inside && !p.slice(dir.length + 1).match(/[\\/]/) ? p.slice(dir.length + 1) : p;
+        if (!out.value) out.value = rne.value.replace(/^.*[\\/]/, "").replace(/\.rne$/i, "").replace(/NOW$/i, "");
+        markDirty(); checkRneFiles();
+      } });
+    });
+    rne.addEventListener("input", () => scheduleRneCheck());
+    wrap.append(rne, pick); cell.append(wrap, status); c2.appendChild(cell);
     const c3 = el("td"); const out = el("input"); out.type = "text"; out.value = r.output || ""; out.dataset.f = "output"; out.placeholder = "例: SIKAHIKI"; c3.appendChild(out);
     const c4 = el("td"); const keys = el("input"); keys.type = "text"; keys.value = (r.key_columns || []).join(","); keys.dataset.f = "key_columns"; c4.appendChild(keys);
     const c5 = el("td"); const del = el("button", "btn btn-small btn-ghost", "削除"); del.type = "button";
@@ -121,6 +130,27 @@
     return tr;
   }
   function currentRneDir() { return (st.form && st.form.resolved.rne_dir) || $("f-rne_dir").value; }
+
+  // 各行の RNE ファイルが実際にあるか（保存前の入力で確かめる）
+  let rneTimer = null, rneSeq = 0;
+  function scheduleRneCheck() { clearTimeout(rneTimer); rneTimer = setTimeout(checkRneFiles, 400); }
+  async function checkRneFiles() {
+    const trs = [...$("rne-rows").querySelectorAll("tr")];
+    const rows = trs.map((tr) => tr.querySelector('[data-f="rne"]').value.trim());
+    const seq = ++rneSeq;
+    let r;
+    try { r = await api("/api/rne/resolve", { method: "POST", body: { rne_dir: $("f-rne_dir").value, rows } }); } catch (e) { return; }
+    if (seq !== rneSeq || !r.ok) return;
+    if (st.form) st.form.resolved.rne_dir = r.data.rne_dir;
+    $("rne-dir-resolved").textContent = `実際のフォルダ: ${r.data.rne_dir}`;
+    r.data.items.forEach((it, i) => {
+      const s = trs[i] && trs[i].querySelector('[data-f="status"]'); if (!s) return;
+      s.className = "rne-status " + it.state; s.dataset.path = it.path || "";
+      s.textContent = it.state === "ok" ? `✓ 見つかりました: ${it.path}`
+        : it.state === "missing" ? `✕ 見つかりません: ${it.path}`
+        : it.state === "timeout" ? `… 応答がありません（ネットワーク）: ${it.path}` : "RNE ファイルを指定してください";
+    });
+  }
 
   function collectForm() {
     const f = { output: {}, lock: {}, extract: {}, symnavi: {}, cscript: {}, credentials: {} };
@@ -191,7 +221,8 @@
     if (isDirty() && !window.confirm("保存していない変更を破棄して、保存済みの設定に戻しますか？")) return;
     await loadSettings();
   });
-  $("btn-add-rne").addEventListener("click", () => { $("rne-rows").appendChild(rneRow({ enabled: true, rne: "", output: "", key_columns: [] })); markDirty(); });
+  $("btn-add-rne").addEventListener("click", () => { $("rne-rows").appendChild(rneRow({ enabled: true, rne: "", output: "", key_columns: [] })); markDirty(); checkRneFiles(); });
+  $("f-rne_dir").addEventListener("input", scheduleRneCheck);
   window.addEventListener("beforeunload", (e) => { if (isDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
   // ---------------- 実行タブ ----------------
@@ -474,7 +505,7 @@
     let start = inp.value;
     if (start.includes("{APP_ROOT}") && st.form) start = b.dataset.pick === "extract.rne_dir" ? st.form.resolved.rne_dir : (b.dataset.pick === "extract.tsv_dir" ? st.form.resolved.tsv_dir : "");
     if (b.dataset.pickKind === "file") start = start.replace(/[\\/][^\\/]*$/, "");
-    openPicker({ kind: b.dataset.pickKind, ext: b.dataset.pickExt || "", start, onChoose: (p) => { inp.value = p; markDirty(); } });
+    openPicker({ kind: b.dataset.pickKind, ext: b.dataset.pickExt || "", start, onChoose: (p) => { inp.value = p; markDirty(); if (b.dataset.pick === "extract.rne_dir") checkRneFiles(); } });
   }));
 
   // ---------------- 終了 ----------------

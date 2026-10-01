@@ -175,11 +175,11 @@
     <div class="card-head"><h2>RNE 一覧</h2><button type="button" id="btn-add-rne" class="btn btn-small">行を追加</button></div>
     <div class="table-wrap">
     <table class="rne-table">
-      <thead><tr><th class="c-en">有効</th><th>RNE ファイル</th><th>出力名</th><th>キー列（カンマ区切り）</th><th></th></tr></thead>
+      <thead><tr><th class="c-en">有効</th><th>RNE ファイル（名前だけ＝RNE フォルダの中／フルパスも可）</th><th>出力名</th><th>キー列（カンマ区切り）</th><th></th></tr></thead>
       <tbody id="rne-rows"></tbody>
     </table>
     </div>
-    <p class="hint">出力名が配布先のファイル名になります（例: SIKAHIKI → SIKAHIKI.sqlite3）。RNE ファイルは上の「RNE ファイルのフォルダ」から探します。</p>
+    <p class="hint">RNE ごとに、使う RNE ファイルを指定します。「選ぶ…」でどのフォルダのファイルでも選べます（RNE フォルダの中なら名前だけ、外ならフルパスで入ります）。各行の下に、実際に探す場所と見つかったかどうかが出ます。出力名が配布先のファイル名になります（例: SIKAHIKI → SIKAHIKI.sqlite3）。</p>
   </div>
 
   <div class="card">

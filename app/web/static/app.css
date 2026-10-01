@@ -163,3 +163,8 @@ input.changed,select.changed{border-color:var(--warn)!important;background:var(-
 .data-table tbody tr:hover td{background:var(--accent-soft)}
 .pager{display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:8px}
 @media (max-width:760px){.data-layout{grid-template-columns:1fr}}
+
+.rne-cell{display:flex;flex-direction:column;gap:2px}
+.rne-status{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.rne-status.ok{color:var(--ok)}
+.rne-status.missing,.rne-status.timeout{color:var(--warn)}

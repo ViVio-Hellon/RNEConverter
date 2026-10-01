@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from .. import __version__, config_store
+from .. import __version__, bootstate, config_store
 from ..config import ConfigError, load_settings
 from ..locking import LocalLock, LockHeld
 from ..paths import AppPaths
@@ -129,6 +129,27 @@ class WebApp:
             "server_time": datetime.now().isoformat(timespec="seconds"),
         })
         return snap
+
+    # ---------- RNE ファイルの場所 ----------
+    def resolve_rne(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """設定タブの入力（保存前でもよい）から、各 RNE ファイルの実際の場所と有無を返す。"""
+        from ..config import expand_path
+        from .checks import NET_TIMEOUT_SEC, _TimedOut, _within, resolve_rne
+        rne_dir = Path(expand_path(str(data.get("rne_dir") or ""), self.app_root, self.paths.base))
+        out = []
+        for name in (data.get("rows") or [])[:50]:
+            name = str(name or "").strip()
+            if not name:
+                out.append({"rne": "", "path": "", "exists": False, "state": "empty"})
+                continue
+            p = resolve_rne(rne_dir, name)
+            try:
+                hit = bool(_within(p.is_file, 3.0))
+                state = "ok" if hit else "missing"
+            except _TimedOut:
+                hit, state = False, "timeout"
+            out.append({"rne": name, "path": str(p), "exists": hit, "state": state})
+        return {"rne_dir": str(rne_dir), "items": out}
 
     # ---------- データ確認 ----------
     def _data_files(self) -> Dict[str, Dict[str, Any]]:
@@ -356,6 +377,8 @@ def make_handler(app: WebApp):
                         problems = str(e).splitlines()
                     log.info("設定を保存しました（画面から）")
                     return self._json(200, {"revision": rev, "problems": problems})
+                if u.path == "/api/rne/resolve":
+                    return self._json(200, app.resolve_rne(data))
                 if u.path == "/api/run":
                     only = data.get("only") or None
                     code, body = app.start_run(only, started_by=self.headers.get("X-Tab-Id", ""))
@@ -384,9 +407,15 @@ def _server_settings(app_root: Path) -> Dict[str, Any]:
             "idle_exit_minutes": int(sv.get("idle_exit_minutes", 30)), "open_browser": bool(sv.get("open_browser", True))}
 
 
+# 127.0.0.1 への確認は**プロキシを通さない**。urllib は Windows のプロキシ設定に従い、
+# 社内プロキシが 127.0.0.1 を除外していないと、自分の確認がプロキシへ行って失敗し続ける
+# （起動のたびに数十秒待ってからブラウザが開く原因になる）。
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _probe(url: str, app_id: str, timeout: float = 2.0) -> Optional[Dict[str, Any]]:
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/health", timeout=timeout) as r:
+        with _LOCAL.open(url.rstrip("/") + "/api/health", timeout=timeout) as r:
             info = json.loads(r.read().decode("utf-8"))
         return info if info.get("app_id") == app_id else None
     except Exception:  # noqa: BLE001
@@ -431,11 +460,14 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
         url = info.get("url")
         if url and _probe(url, app_id):
             log.info("すでに起動しています。開いている画面を表示します: %s", url)
+            bootstate.write("すでに起動しています。画面に移ります", 100, url=url, directory=paths.runtime)
             if open_browser:
                 _open_browser(url)
             return 0
-        notify("RNE Converter は起動中ですが、画面に接続できません。少し待ってからもう一度起動するか、"
+        msg = ("RNE Converter は起動中ですが、画面に接続できません。少し待ってからもう一度起動するか、"
                "stop.bat で終了してから起動してください。")
+        bootstate.write("起動できませんでした", 50, error=msg, log_dir=str(paths.logs), directory=paths.runtime)
+        notify(msg)
         return 3
 
     app = WebApp(app_root, paths, app_id)
@@ -457,7 +489,9 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
             log.warning("ポート %d は使用中です（%s）", p, e)
     if httpd is None:
         lock.__exit__(None, None, None)
-        notify(f"画面用のポートを確保できませんでした（{tries[0]}〜{tries[-1]}）: {last_err}")
+        msg = f"画面用のポートを確保できませんでした（{tries[0]}〜{tries[-1]}）: {last_err}"
+        bootstate.write("起動できませんでした", 60, error=msg, log_dir=str(paths.logs), directory=paths.runtime)
+        notify(msg)
         return 4
     httpd.daemon_threads = True
     app.httpd = httpd
@@ -466,6 +500,7 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
     info_file.write_text(json.dumps({"url": url, "pid": os.getpid(), "port": app.port, "started": app.started_at,
                                      "instance": app.instance}, ensure_ascii=False), encoding="utf-8")
     log.info("画面を開始しました: %s (pid=%d)", url, os.getpid())
+    bootstate.write("画面を準備しています", 70, directory=paths.runtime)
     if holder is not None:
         holder["app"] = app
         holder["url"] = url
@@ -473,10 +508,18 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
 
     def _after_start() -> None:
         # 実際に応答してからブラウザを開く（基盤仕様書 2.3）
+        bootstate.write("接続を確認しています", 90, directory=paths.runtime)
+        ok = False
         for _ in range(50):
             if _probe(url, app_id, timeout=0.5):
+                ok = True
                 break
             time.sleep(0.1)
+        if ok:
+            bootstate.write("起動しました", 100, url=url, directory=paths.runtime)
+        else:
+            bootstate.write("起動できませんでした", 90, log_dir=str(paths.logs),
+                            error=f"画面のサーバーに接続できません: {url}", directory=paths.runtime)
         if ready is not None:
             ready.set()
         if open_browser:
@@ -521,12 +564,12 @@ def stop_running(paths: AppPaths, app_id: str) -> int:
     # 終了要求にはトークンが要る。画面から 1 回取得して使う（同じ PC の同じユーザーだけが読める）
     try:
         import re
-        with urllib.request.urlopen(url, timeout=3) as r:
+        with _LOCAL.open(url, timeout=3) as r:
             html = r.read().decode("utf-8")
         token = re.search(r'name="app-token" content="([^"]+)"', html).group(1)  # type: ignore[union-attr]
         req = urllib.request.Request(url.rstrip("/") + "/api/shutdown", data=b'{"force": true}', method="POST",
                                      headers={"Content-Type": "application/json", "X-App-Token": token})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with _LOCAL.open(req, timeout=5) as r:
             r.read()
     except Exception as e:  # noqa: BLE001
         log.error("終了を要求できませんでした: %s", e)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -30,6 +31,34 @@ def _writable(folder: Path) -> Optional[str]:
         return str(e)
 
 
+NET_TIMEOUT_SEC = 5.0
+
+
+class _TimedOut(Exception):
+    pass
+
+
+def _within(fn, timeout: float = NET_TIMEOUT_SEC):
+    """共有フォルダ（UNC）の確認に上限を付ける。届かないサーバーでは SMB が数十秒待つことがあり、
+    画面を開くたびにその分待たされるため。上限を超えたら _TimedOut（確認は裏で続いても結果は使わない）。"""
+    box: Dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            box["v"] = fn()
+        except Exception as e:  # noqa: BLE001
+            box["e"] = e
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        raise _TimedOut()
+    if "e" in box:
+        raise box["e"]  # type: ignore[misc]
+    return box.get("v")
+
+
 def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     if s is None:
@@ -40,14 +69,19 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
     save_dir = Path(s.output.save_dir) if s.output.save_dir else None
     if not save_dir:
         _add(out, "error", "出力先", "配布先フォルダが未設定です（設定 → 出力先）")
-    elif not save_dir.is_dir():
-        _add(out, "error", "出力先", f"配布先フォルダに届きません: {save_dir}（ネットワーク・フォルダ名を確認）")
     else:
-        err = _writable(save_dir)
-        if err:
-            _add(out, "error", "出力先", f"配布先フォルダに書き込めません: {save_dir}（{err}）")
+        try:
+            exists = _within(save_dir.is_dir)
+            err = _within(lambda: _writable(save_dir)) if exists else None
+        except _TimedOut:
+            _add(out, "warn", "出力先", f"配布先フォルダの応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {save_dir}（ネットワークが遅いか、届きません）")
         else:
-            _add(out, "ok", "出力先", f"書き込めます: {save_dir}")
+            if not exists:
+                _add(out, "error", "出力先", f"配布先フォルダに届きません: {save_dir}（ネットワーク・フォルダ名を確認）")
+            elif err:
+                _add(out, "error", "出力先", f"配布先フォルダに書き込めません: {save_dir}（{err}）")
+            else:
+                _add(out, "ok", "出力先", f"書き込めます: {save_dir}")
 
     # 抽出方式ごとの前提
     mode = s.extract.mode
@@ -72,11 +106,17 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
     enabled = [r for r in s.rne_list if r.enabled]
     if not enabled:
         _add(out, "error", "RNE 一覧", "有効な RNE がありません（設定 → RNE 一覧）")
-    if not rne_dir.is_dir():
-        _add(out, "error", "RNE フォルダ", f"RNE フォルダがありません: {rne_dir}（設定 → 参照先）")
+    try:
+        rne_dir_ok = bool(_within(rne_dir.is_dir))
+    except _TimedOut:
+        rne_dir_ok = False
+        _add(out, "warn", "RNE フォルダ", f"RNE フォルダの応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {rne_dir}")
+    else:
+        if not rne_dir_ok:
+            _add(out, "error", "RNE フォルダ", f"RNE フォルダがありません: {rne_dir}（設定 → 参照先）")
     found = 0
     for r in enabled:
-        p = Path(r.rne) if Path(r.rne).is_absolute() else rne_dir / r.rne
+        p = resolve_rne(rne_dir, r.rne)
         if mode == "tsv_dir":
             tsv_dir = Path(s.extract.tsv_dir)
             cands = [tsv_dir / f"{r.output}.tsv", tsv_dir / f"{Path(r.rne).stem}.tsv"]
@@ -87,15 +127,28 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
             else:
                 _add(out, "warn", r.output, f"TSV が見つかりません: {cands[0]}")
             continue
-        if p.is_file():
+        try:
+            hit = bool(_within(p.is_file))
+        except _TimedOut:
+            _add(out, "warn", r.output, f"RNE の応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {p}")
+            continue
+        if hit:
             found += 1
             _add(out, "ok", r.output, f"RNE: {p}")
         else:
-            _add(out, "warn", r.output, f"RNE が見つかりません: {p}")
-    if enabled and found == 0 and rne_dir.is_dir():
+            _add(out, "warn", r.output, f"RNE が見つかりません: {p}（設定 → RNE 一覧で RNE ファイルを指定）")
+    if enabled and found == 0 and rne_dir_ok:
         _add(out, "error", "RNE", f"有効な RNE が 1 つも見つかりません。RNE フォルダを確認してください: {rne_dir}")
     return out
 
 
 def has_blocking(checks: List[Dict[str, str]]) -> bool:
     return any(c["level"] == "error" for c in checks)
+
+
+def resolve_rne(rne_dir: Path, rne: str) -> Path:
+    """RNE ファイルの実際の場所。フルパスならそのまま、名前だけなら RNE フォルダの中。"""
+    p = Path(rne)
+    if p.is_absolute() or rne.startswith("\\\\") or (len(rne) > 1 and rne[1] == ":"):
+        return p
+    return rne_dir / rne

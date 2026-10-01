@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RNE Converter を起動しています</title>
+<style>
+  :root{--bg:#eef1f4;--surface:#fff;--ink:#18222c;--muted:#5c6976;--line:#d4dbe2;--accent:#0d6a74;--err:#ad2a20;--err-soft:#f8dfdc;--warn:#9a5c0a;
+    font-family:"BIZ UDPGothic","Yu Gothic UI","Meiryo UI","Meiryo",sans-serif;color-scheme:light}
+  @media (prefers-color-scheme: dark){:root{--bg:#10151b;--surface:#171d25;--ink:#e3e9f0;--muted:#98a5b3;--line:#2b3540;--accent:#5ec5cd;--err:#f0918a;--err-soft:#41201d;--warn:#e2a54a;color-scheme:dark}}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--ink);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}
+  .box{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:24px 28px;width:min(520px,100%)}
+  .head{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+  .mark{font-family:Consolas,monospace;font-weight:700;font-size:12px;background:var(--accent);color:#fff;padding:4px 7px;border-radius:4px}
+  h1{font-size:17px;margin:0}
+  .stage{font-weight:700;margin:0 0 8px}
+  .bar{height:12px;background:var(--bg);border:1px solid var(--line);border-radius:999px;overflow:hidden}
+  .fill{height:100%;width:3%;background:var(--accent);transition:width .4s ease}
+  .row{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-top:6px;font-variant-numeric:tabular-nums}
+  ol{margin:16px 0 0;padding-left:1.4em;font-size:13px;color:var(--muted)}
+  li.done{color:var(--ink)} li.now{color:var(--accent);font-weight:700}
+  .note{margin:14px 0 0;font-size:13px;color:var(--warn)}
+  .err{margin:14px 0 0;padding:10px 12px;border-radius:6px;background:var(--err-soft);border:1px solid var(--err);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+  @media (prefers-reduced-motion: reduce){.fill{transition:none}}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="head"><span class="mark">RNE</span><h1>RNE Converter を起動しています</h1></div>
+  <p class="stage" id="stage">Python を起動しています</p>
+  <div class="bar" role="progressbar" aria-label="起動の進み具合" aria-valuemin="0" aria-valuemax="100" id="bar"><div class="fill" id="fill"></div></div>
+  <div class="row"><span id="pct">3%</span><span id="elapsed">経過 0 秒</span></div>
+  <ol id="steps">
+    <li data-at="0">Python を起動しています</li>
+    <li data-at="25">アプリを読み込んでいます</li>
+    <li data-at="45">設定を確認しています</li>
+    <li data-at="70">画面を準備しています</li>
+    <li data-at="90">接続を確認しています</li>
+  </ol>
+  <p class="note" id="note" hidden></p>
+  <div class="err" id="err" hidden></div>
+</div>
+<script>
+/* このページは Start.vbs が %LOCALAPPDATA%\RNEConverter\runtime\ に写して開く。
+   同じフォルダの boot_state.js（Python が段階ごとに書く）を読み直して進み具合を出し、
+   準備ができたら画面（http://127.0.0.1:…/）へ移る。 */
+(function () {
+  var t0 = Date.now(), last = null, done = false, failed = false;
+  var $ = function (id) { return document.getElementById(id); };
+  function show(s) {
+    if (done) return;
+    // 前回起動の古い状態は使わない（このページを開いた時刻より前のもの）
+    if (s.time && s.time * 1000 < t0 - 2000) return;
+    last = s;
+    $("stage").textContent = s.stage;
+    var p = Math.max(3, s.pct || 0);
+    $("fill").style.width = p + "%"; $("pct").textContent = p + "%";
+    $("bar").setAttribute("aria-valuenow", String(p));
+    var items = document.querySelectorAll("#steps li");
+    for (var i = 0; i < items.length; i++) {
+      var at = +items[i].getAttribute("data-at"), next = i + 1 < items.length ? +items[i + 1].getAttribute("data-at") : 101;
+      items[i].className = p >= next ? "done" : (p >= at ? "now" : "");
+    }
+    if (s.error) {
+      failed = true;
+      $("err").hidden = false;
+      $("err").textContent = s.error + (s.log_dir ? "\n\nログ: " + s.log_dir : "") + "\n\n原因を見るには start.bat を実行してください（コンソールに理由が出ます）。";
+    } else if (s.url && s.pct >= 100) {
+      done = true;
+      $("stage").textContent = "起動しました。画面に移ります…";
+      location.replace(s.url);
+    }
+  }
+  window.__rneBootState = show;
+  function poll() {
+    if (done || failed) return;
+    var old = document.getElementById("bs"); if (old) old.parentNode.removeChild(old);
+    var sc = document.createElement("script"); sc.id = "bs"; sc.charset = "utf-8";
+    sc.src = "boot_state.js?t=" + Date.now();
+    document.head.appendChild(sc);
+    var sec = Math.floor((Date.now() - t0) / 1000);
+    $("elapsed").textContent = "経過 " + sec + " 秒";
+    if (sec >= 20 && !last) { $("note").hidden = false; $("note").textContent = "Python の起動に時間がかかっています。そのままお待ちください。"; }
+    if (sec >= 90 && !(last && last.url)) {
+      failed = true;
+      $("err").hidden = false;
+      $("err").textContent = "起動できませんでした（90 秒たっても応答がありません）。\n\nstart.bat を実行すると、コンソールに理由が出ます。\nログ: %LOCALAPPDATA%\\RNEConverter\\logs";
+      return;
+    }
+    setTimeout(poll, 500);
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

@@ -67,9 +67,8 @@ def make_extractor(s: Settings, mode_override: Optional[str] = None) -> Extracto
 
 def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter,
                 index: int = 0, total: int = 1) -> Dict[str, object]:
-    rne_path = Path(entry.rne)
-    if not rne_path.is_absolute():
-        rne_path = Path(s.extract.rne_dir) / entry.rne
+    from .web.checks import resolve_rne
+    rne_path = resolve_rne(Path(s.extract.rne_dir), entry.rne)
     table = entry.table_name or s.output.table_name
     t0 = time.time()
     scope = ProgressScope(reporter, index, total, entry.output)
@@ -238,6 +237,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_gui(app_root, paths)
     batch = args.run or args.ui or args.check_config or bool(args.only) or bool(args.extract_mode)
     if args.web or not batch:
+        from . import bootstate
+        bootstate.write("設定を確認しています", 45, directory=paths.runtime)
         from .web.server import serve
         return serve(app_root, paths, app_id, open_browser=False if args.no_browser else None)
     try:
