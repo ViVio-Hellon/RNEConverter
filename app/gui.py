@@ -238,7 +238,7 @@ class App(tk.Tk):
             from .main import run_job
             try:
                 with LocalLock(self.paths.runtime):
-                    rc = run_job(s, self.paths, GuiReporter(self.q), cancel=self.cancel)
+                    rc = run_job(s, self.paths, GuiReporter(self.q), cancel=self.cancel, trigger="gui")
             except LockHeld as e:
                 self.q.put(("fail", str(e)))
                 rc = 3

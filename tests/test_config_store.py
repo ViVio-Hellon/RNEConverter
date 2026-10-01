@@ -103,3 +103,5 @@ class CredentialsCliTest(unittest.TestCase):
                  mock.patch.object(AppPaths, "app_root", staticmethod(lambda: root)), \
                  mock.patch("builtins.input", side_effect=AssertionError("聞いてはいけない")):
                 self.assertEqual(app_main.main(["--check-config"]), 2)
+            from tests.test_logging import reset_logging
+            reset_logging()   # 消える一時フォルダへ書き続けないように

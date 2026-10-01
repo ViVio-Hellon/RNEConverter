@@ -3,6 +3,7 @@
 複数タブ = 同じサーバーに複数のクライアントが同時にアクセスする状況として試す。
 """
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -191,6 +192,69 @@ class WebServerTest(unittest.TestCase):
         code, _ = self.tab2.call("/api/run", body={})
         self.assertEqual(code, 202)
         self.assertEqual(self.wait_done(self.tab1)["job_id"], 2)
+
+    def test_history_and_why_analysis(self):
+        # B の TSV を消して失敗させる
+        (self.root / "rne" / "B.tsv").unlink()
+        code, _ = self.tab1.call("/api/run", body={})
+        self.assertEqual(code, 202)
+        s = self.wait_done(self.tab2)
+        run_id = s["run_id"]
+        self.assertTrue(run_id)
+        self.assertEqual(s["last_run"]["run_id"], run_id)
+        self.assertIn(run_id, s["result"])                      # 失敗の案内に実行番号
+        self.assertIn("logging", s)
+        code, lst = self.tab2.call("/api/runs")
+        self.assertEqual(code, 200)
+        self.assertEqual(lst["runs"][0]["run_id"], run_id)
+        self.assertEqual(lst["runs"][0]["result"], "partial")
+        bad = [i for i in lst["runs"][0]["items"] if i["status"] == "error"]
+        self.assertEqual((bad[0]["output"], bad[0]["code"]), ("B", "TSV-002"))
+        code, lst = self.tab2.call("/api/runs?failed=1")
+        self.assertEqual(len(lst["runs"]), 1)
+        code, d = self.tab1.call("/api/runs/detail?id=" + run_id)
+        self.assertEqual(code, 200)
+        self.assertEqual(d["analysis"]["items"][0]["code"], "TSV-002")
+        self.assertTrue(d["analysis"]["items"][0]["candidates"])
+        self.assertIn("【なぜなぜ分析】", d["sheet"])
+        self.assertTrue(d["record"]["events"])
+        code, _ = self.tab1.call("/api/runs/detail?id=../../etc/passwd")
+        self.assertEqual(code, 400)
+        code, _ = self.tab1.call("/api/runs/detail?id=20200101-000000-NOPC")
+        self.assertEqual(code, 404)
+
+    def test_settings_changes_are_logged_and_log_dir_applied(self):
+        from app import logsetup
+        h = logsetup.AsyncFileHandler(self.paths.logs, self.paths.logs)
+        logging.getLogger().addHandler(h)
+        logsetup._state["handler"] = h
+
+        def cleanup():
+            logging.getLogger().removeHandler(h)
+            h.close()
+            logsetup._state["handler"] = None
+        self.addCleanup(cleanup)
+        _, f = self.tab1.call("/api/settings")
+        self.assertIn("log", f)
+        new_dir = Path(self.tmp.name) / "logshare"
+        f["log"]["dir"] = str(new_dir)
+        f["log"]["keep_days"] = 30
+        f["symnavi"]["dde_timeout_sec"] = 200
+        code, r = self.tab1.call("/api/settings", body=f)
+        self.assertEqual(code, 200, r)
+        _, s = self.tab1.call("/api/status?since=0")
+        text = "\n".join(l["line"] for l in s["log"])
+        self.assertRegex(text, r"symnavi.dde_timeout_sec: .* → 200")
+        self.assertIn("log.keep_days", text)
+        self.assertEqual(s["logging"]["target"], str(new_dir))
+        self.assertIn("rneconverter_", s["logging"]["file"])
+        logsetup.flush(5)
+        self.assertTrue(list(new_dir.glob("rneconverter_*.log")))
+        # 範囲外は保存しない
+        _, f = self.tab1.call("/api/settings")
+        f["log"]["keep_days"] = 0
+        code, _ = self.tab1.call("/api/settings", body=f)
+        self.assertEqual(code, 400)
 
     def test_log_since(self):
         _, s = self.tab1.call("/api/status?since=0")

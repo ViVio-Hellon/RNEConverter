@@ -40,13 +40,20 @@ class ProgressScope:
     """
     RANGES = {"extract": (0, 45), "convert": (45, 55), "build": (55, 85), "publish": (85, 100)}
 
-    def __init__(self, reporter: "Reporter", index: int, total: int, name: str) -> None:
+    def __init__(self, reporter: "Reporter", index: int, total: int, name: str,
+                 on_phase: Optional[Callable[[str, str, str], None]] = None) -> None:
         self.r = reporter
         self.index = index
         self.total = max(total, 1)
         self.name = name
+        self.on_phase = on_phase   # 実行記録へ「いまどの段階か」を知らせる（失敗した段階を残すため）
 
     def update(self, phase: str, frac: float, text: str = "") -> None:
+        if self.on_phase is not None:
+            try:
+                self.on_phase(self.name, phase, text)
+            except Exception:  # noqa: BLE001  記録の失敗で処理は止めない
+                pass
         lo, hi = self.RANGES[phase]
         cur = lo + (hi - lo) * max(0.0, min(1.0, frac))
         overall = (self.index + cur / 100.0) / self.total * 100.0

@@ -32,6 +32,7 @@
 
 <nav class="tabs" role="tablist">
   <button class="tab" role="tab" data-tab="run" aria-selected="true" id="tab-run">実行</button>
+  <button class="tab" role="tab" data-tab="history" aria-selected="false" id="tab-history">履歴<span class="dot dot-err" id="hist-dot" hidden title="前回の実行に失敗があります"></span></button>
   <button class="tab" role="tab" data-tab="data" aria-selected="false" id="tab-data">データ確認</button>
   <button class="tab" role="tab" data-tab="settings" aria-selected="false" id="tab-settings">設定<span class="dot" id="dirty-dot" hidden title="保存していない変更があります"></span></button>
   <button class="tab" role="tab" data-tab="log" aria-selected="false" id="tab-log">ログ</button>
@@ -71,11 +72,38 @@
       <tbody id="items"><tr><td colspan="3" class="muted">まだ実行していません</td></tr></tbody>
     </table>
     <p class="result" id="result" hidden></p>
+    <div class="result-actions" id="result-actions" hidden>
+      <span class="hint" id="result-runid"></span>
+      <button type="button" class="btn btn-small" id="btn-open-run">履歴で原因を見る</button>
+    </div>
   </div>
 
   <div class="card">
     <h2>前回の実行</h2>
     <div id="last-run" class="muted">記録はまだありません</div>
+  </div>
+</section>
+
+<!-- ===================== 履歴（後追い・なぜなぜ） ===================== -->
+<section class="panel" data-panel="history" id="panel-history" hidden>
+  <div class="hist-layout">
+    <div class="card hist-side">
+      <div class="card-head"><h2>実行の履歴</h2><button type="button" class="btn btn-small" id="hist-refresh">読み直す</button></div>
+      <div class="hist-filter">
+        <label class="inline"><input type="checkbox" id="hist-failed"> 失敗だけ</label>
+        <select id="hist-host" aria-label="PC で絞る"><option value="">すべての PC</option></select>
+      </div>
+      <ul class="hist-list" id="hist-list"><li class="muted">読み込み中…</li></ul>
+      <p class="hint" id="hist-where"></p>
+    </div>
+    <div class="card hist-detail">
+      <div class="card-head">
+        <h2 id="hist-title">実行を選んでください</h2>
+        <button type="button" class="btn btn-small" id="hist-copy" hidden>なぜなぜ分析シートをコピー</button>
+      </div>
+      <div id="hist-body"><p class="muted">左の一覧から実行を選ぶと、どの段階で止まったか・記録から分かる事実・前回成功時からの変化・原因の候補（確かめ方つき）を表示します。「なぜなぜ分析シートをコピー」で、事実を埋めた分析シートを Excel やメールに貼れます。</p></div>
+      <textarea id="hist-sheet" class="sheet-fallback" hidden readonly aria-label="なぜなぜ分析シート"></textarea>
+    </div>
   </div>
 </section>
 
@@ -183,6 +211,20 @@
   </div>
 
   <div class="card">
+    <h2>ログ（後から追うための記録）</h2>
+    <div class="field">
+      <label for="f-log_dir">ログの保存先フォルダ</label>
+      <div class="with-btn"><input id="f-log_dir" data-k="log.dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="log.dir" data-pick-kind="dir">選ぶ…</button></div>
+      <p class="hint" id="log-dir-resolved"></p>
+      <p class="hint">テキストログ（rneconverter_&lt;PC名&gt;_&lt;日付&gt;.log）と、実行ごとの記録（runs フォルダ。「履歴」タブで見るもの）をここに置きます。共有フォルダにすると全 PC の履歴を 1 か所で見られます（ファイル名に PC 名が入るので混ざりません）。届かない間はこの PC に書き、届くようになったら戻ります。{LOCALAPPDATA} はこの PC のユーザー領域です。</p>
+    </div>
+    <div class="row3">
+      <div class="field"><label for="f-log_keep">保持日数（過ぎたこの PC の分を消す）</label><input id="f-log_keep" data-k="log.keep_days" type="number" min="1" max="3650"></div>
+      <div class="field field-end"><label class="inline"><input type="checkbox" data-k="log.debug"> 詳しく記録する（調べる時だけ。ログが増えます）</label></div>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>認証（SymNavi）</h2>
     <div class="row3">
       <div class="field"><label for="f-cred-id">ログイン ID</label><input id="f-cred-id" data-k="credentials.id" type="text" autocomplete="off" spellcheck="false"></div>
@@ -208,7 +250,8 @@
       <label class="inline"><input type="checkbox" id="log-follow" checked> 最新に追従</label>
     </div>
     <pre class="log" id="log"></pre>
-    <p class="hint" id="log-hint">この画面のログはツールを起動してからの分です。ファイルは %LOCALAPPDATA%\RNEConverter\logs にあります。</p>
+    <p class="hint" id="log-hint">この画面のログはツールを起動してからの分です。</p>
+    <p class="hint" id="log-file"></p>
   </div>
 </section>
 </main>

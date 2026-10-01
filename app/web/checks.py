@@ -139,7 +139,28 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
             _add(out, "warn", r.output, f"RNE が見つかりません: {p}（設定 → RNE 一覧で RNE ファイルを指定）")
     if enabled and found == 0 and rne_dir_ok:
         _add(out, "error", "RNE", f"有効な RNE が 1 つも見つかりません。RNE フォルダを確認してください: {rne_dir}")
+
+    # ログ（書けなくても実行はできる。この PC に書く）
+    if s.log.dir:
+        log_dir = Path(s.log.dir)
+        try:
+            err = _within(lambda: _probe_dir(log_dir))
+        except _TimedOut:
+            _add(out, "warn", "ログ", f"ログの保存先の応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {log_dir}（届くまでこの PC に書きます）")
+        else:
+            if err:
+                _add(out, "warn", "ログ", f"ログの保存先に書けません: {log_dir}（{err}）。届くまでこの PC に書きます")
+            else:
+                _add(out, "ok", "ログ", f"書き込めます: {log_dir}")
     return out
+
+
+def _probe_dir(folder: Path) -> Optional[str]:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return str(e)
+    return _writable(folder)
 
 
 def has_blocking(checks: List[Dict[str, str]]) -> bool:

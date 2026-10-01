@@ -5,7 +5,7 @@
 3. 作業フォルダの掃除
 4. バックアップ（旧 Ms1）
 5. RNE ごとに: 抽出（SymNavi → TSV）→ 型推定 → SQLite 生成（ローカル）→ 共有フォルダへ差し替え配布（ShareLock）
-6. 実行記録（runtime/last_run.json）
+6. 実行記録（<log.dir>/runs/…/<実行番号>.json と runtime/last_run.json。runlog.py / diagnose.py）
 
 旧 VBA との違い:
 - 1 つの RNE が失敗しても次の RNE を処理し、最後にまとめて失敗を報告する。
@@ -29,13 +29,16 @@ from .backup import run_backups
 from .config import ConfigError, Settings, load_settings
 from .extract.symnavi import ExtractError, Extractor, SymNaviExtractor, TsvDirExtractor, VbsRunner, kill_children
 from .locking import LocalLock, LockHeld, ShareLock
+from .diagnose import classify, phase_label, title_of
+from .logsetup import flush as flush_logs
 from .logsetup import setup_logging
+from .runlog import RunRecorder, save_record
 from .paths import AppPaths
 from .progress import ConsoleReporter, ProgressScope, Reporter, run_with_ui
 from .store.publisher import PublishError, publish
 from .store.csv_writer import write_csv
 from .store.sqlite_writer import build_database
-from .transform.tsv_reader import read_tsv
+from .transform.tsv_reader import TsvFormatError, read_tsv
 from .transform.typing_rules import convert_rows, infer_types
 
 log = logging.getLogger("rneconverter")
@@ -66,12 +69,15 @@ def make_extractor(s: Settings, mode_override: Optional[str] = None) -> Extracto
 
 
 def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter,
-                index: int = 0, total: int = 1) -> Dict[str, object]:
+                index: int = 0, total: int = 1, recorder: Optional[RunRecorder] = None) -> Dict[str, object]:
     from .web.checks import resolve_rne
     rne_path = resolve_rne(Path(s.extract.rne_dir), entry.rne)
+    if recorder is not None:
+        recorder.item(entry, rne_path)
     table = entry.table_name or s.output.table_name
     t0 = time.time()
-    scope = ProgressScope(reporter, index, total, entry.output)
+    scope = ProgressScope(reporter, index, total, entry.output,
+                          on_phase=recorder.phase if recorder is not None else None)
     last_text = {"t": ""}
 
     def ext_progress(frac, text):
@@ -92,6 +98,7 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
     scope.update("convert", 0.1, "TSV を読み込み中")
     columns, raw_rows = read_tsv(tsv)
     scope.update("convert", 0.5, f"{len(raw_rows):,} 行 × {len(columns)} 列、型を判定中")
+    log.info("%s: %d 行 × %d 列（%s）", entry.output, len(raw_rows), len(columns), tsv.name)
     types = infer_types(columns, raw_rows, entry.type_overrides)
     rows = convert_rows(columns, raw_rows, types, s.output.empty_as_null)
     scope.update("convert", 1.0, "変換完了")
@@ -102,8 +109,11 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
         "tool_version": __version__,
         "empty_as_null": str(s.output.empty_as_null),
     }
+    if recorder is not None:
+        meta["run_id"] = recorder.run_id
     reporter.item(entry.output, "running", "SQLite 生成中")
     reporter.stage(f"{entry.output}: SQLite を生成中")
+    scope.update("build", 0.0, "SQLite を生成中")
     count = build_database(local_db, table, columns, types, rows, meta=meta,
                            key_columns=entry.key_columns, journal_mode=s.output.journal_mode,
                            progress=lambda frac, text: scope.update("build", frac, text))
@@ -149,12 +159,58 @@ class Cancelled(Exception):
     pass
 
 
+# 想定している失敗（メッセージだけで分かる）。これ以外はトレースバックもログに残す
+EXPECTED_ERRORS = (ExtractError, PublishError, LockHeld, TsvFormatError)
+
+
+def log_target(s: Settings, paths: AppPaths) -> Path:
+    return Path(s.log.dir) if s.log.dir else paths.logs
+
+
 def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[List[str]] = None,
-            mode_override: Optional[str] = None, cancel: Optional[threading.Event] = None) -> int:
-    """cancel がセットされたら、次の RNE に進む前に止める（処理中の RNE は子プロセスを止めて失敗扱い）。"""
-    started = datetime.now()
-    results: List[Dict[str, object]] = []
+            mode_override: Optional[str] = None, cancel: Optional[threading.Event] = None,
+            recorder: Optional[RunRecorder] = None, trigger: str = "cli") -> int:
+    """cancel がセットされたら、次の RNE に進む前に止める（処理中の RNE は子プロセスを止めて失敗扱い）。
+
+    1 回の実行ごとに実行記録（runlog）を残す。途中で想定外の例外が出ても記録は必ず書く。
+    """
+    rec = recorder or RunRecorder(trigger=trigger)
+    rec.start(s, paths.work)
+    state = {"rc": 1, "cancelled": False}
     errors: List[str] = []
+    try:
+        state["rc"] = _run_job_body(s, paths, reporter, only, mode_override, cancel, rec, errors, state)
+        return state["rc"]
+    except BaseException as e:
+        log.exception("実行中に予期しないエラー（実行番号 %s）", rec.run_id)
+        rec.note_error("全体", f"{type(e).__name__}: {e}", classify(e))
+        errors.append(f"{type(e).__name__}: {e}")
+        raise
+    finally:
+        record = rec.finish(state["rc"], errors, state["cancelled"])
+        saved = save_record(record, log_target(s, paths), paths.logs)
+        lr = {
+            "run_id": rec.run_id,
+            "started": record["started"],
+            "finished": record["finished"],
+            "host": record["host"],
+            "version": __version__,
+            "result": record["result"],
+            "record": saved.get("path", ""),
+            "results": state.get("results", []),
+            "errors": errors,
+        }
+        try:
+            (paths.runtime / "last_run.json").write_text(json.dumps(lr, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as e:
+            log.warning("last_run.json を書けません: %s", e)
+        flush_logs(3.0)
+
+
+def _run_job_body(s: Settings, paths: AppPaths, reporter: Reporter, only, mode_override, cancel,
+                  rec: RunRecorder, errors: List[str], state: Dict[str, object]) -> int:
+    results: List[Dict[str, object]] = []
+    state["results"] = results
 
     _cleanup_work(paths.work)
 
@@ -164,15 +220,19 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
             results.append({"backup": r.file, "status": r.status, "detail": r.detail})
             if r.status == "error":
                 errors.append(f"backup {r.file}: {r.detail}")
+                rec.note_error(f"バックアップ {r.file}", r.detail, "BAK-001")
 
     extractor = make_extractor(s, mode_override)
     targets = [e for e in s.rne_list if e.enabled and (not only or e.output in only)]
     if not targets:
-        errors.append("処理対象の RNE がありません（enabled=true の定義が無い、または --only が一致しない）")
+        msg = "処理対象の RNE がありません（enabled=true の定義が無い、または --only が一致しない）"
+        errors.append(msg)
+        rec.note_error("RNE 一覧", msg, "CFG-001")
     for entry in targets:
         reporter.item(entry.output, "waiting", entry.rne)
     for i, entry in enumerate(targets, 1):
         if cancel is not None and cancel.is_set():
+            state["cancelled"] = True
             for rest in targets[i - 1:]:
                 reporter.item(rest.output, "error", "中断")
             errors.append("利用者が中断しました")
@@ -180,31 +240,32 @@ def run_job(s: Settings, paths: AppPaths, reporter: Reporter, only: Optional[Lis
         reporter.step(i - 1, len(targets), f"{entry.output} ({entry.rne})")
         t_start = time.time()
         try:
-            r = process_rne(s, entry, extractor, paths, reporter, index=i - 1, total=len(targets))
+            r = process_rne(s, entry, extractor, paths, reporter, index=i - 1, total=len(targets), recorder=rec)
             results.append(r)
+            rec.item_done(entry.output, r)
             reporter.item(entry.output, "ok", f"{r['rows']:,} 行 / {r['seconds']} 秒")
-        except (ExtractError, PublishError, LockHeld, OSError, ValueError, RuntimeError) as e:
-            log.error("%s 失敗: %s", entry.output, e)
-            results.append({"output": entry.output, "status": "error", "error": str(e)})
+        except Exception as e:  # noqa: BLE001  1 本の失敗で残りを止めない
+            was_cancel = cancel is not None and cancel.is_set()
+            info = rec.item_failed(entry.output, e, cancelled=was_cancel)
+            if isinstance(e, EXPECTED_ERRORS) or was_cancel:
+                log.error("%s 失敗 [%s %s / %s]: %s", entry.output, info["code"], title_of(info["code"]),
+                          phase_label(info["phase"]), e)
+            else:
+                log.error("%s 失敗 [%s / %s]: %s", entry.output, info["code"], phase_label(info["phase"]), e,
+                          exc_info=True)
+            results.append({"output": entry.output, "status": "error", "error": str(e), "code": info["code"]})
             errors.append(f"{entry.output}: {e}")
-            reporter.item(entry.output, "error", f"{str(e)[:120]} ({time.time() - t_start:.0f} 秒)")
+            reporter.item(entry.output, "error", f"[{info['code']}] {str(e)[:120]} ({time.time() - t_start:.0f} 秒)")
+            if was_cancel:
+                state["cancelled"] = True
         reporter.step(i, len(targets), f"{entry.output} 完了")
     reporter.progress(100.0, 100.0, "すべての処理が終わりました")
 
     if cancel is not None and cancel.is_set():
         kill_children()
-    record = {
-        "started": started.isoformat(timespec="seconds"),
-        "finished": datetime.now().isoformat(timespec="seconds"),
-        "host": __import__("socket").gethostname(),
-        "version": __version__,
-        "results": results,
-        "errors": errors,
-    }
-    (paths.runtime / "last_run.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if errors:
-        reporter.fail(f"{len(errors)} 件の失敗があります。ログ: {paths.logs}")
+        reporter.fail(f"{len(errors)} 件の失敗があります。実行番号 {rec.run_id}（「履歴」タブで原因の手がかりを見られます）")
         return 1
     ok = [r for r in results if r.get("status") == "ok"]
     reporter.done("、".join(f"{r['output']} {r['rows']}行" for r in ok) + f" を {s.output.save_dir} へ配布しました")
@@ -226,7 +287,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     app_root = AppPaths.app_root()
     paths = AppPaths(_read_app_id(app_root)).ensure()
-    setup_logging(paths.logs)
+    setup_logging(paths.logs, app_root=app_root, local_base=paths.base)
 
     app_id = _read_app_id(app_root)
     if args.stop:
@@ -252,9 +313,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         with LocalLock(paths.runtime):
-            job = lambda rep: run_job(s, paths, rep, only=args.only, mode_override=args.extract_mode)  # noqa: E731
+            trig = "ui" if args.ui else "cli"
+            job = lambda rep: run_job(s, paths, rep, only=args.only, mode_override=args.extract_mode,  # noqa: E731
+                                      trigger=trig)
             if args.ui:
-                return run_with_ui(s.display_name, job, log_hint=f"ログ: {paths.logs}")
+                return run_with_ui(s.display_name, job, log_hint=f"ログ: {log_target(s, paths)}")
             return job(ConsoleReporter())
     except LockHeld as e:
         log.error("%s", e)

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from .. import __version__, bootstate, config_store
+from .. import __version__, bootstate, config_store, diagnose, logsetup, runlog
 from ..config import ConfigError, load_settings
 from ..locking import LocalLock, LockHeld
 from ..paths import AppPaths
@@ -84,9 +84,11 @@ class WebApp:
         from ..main import run_job
         rc = 1
         rep = WebReporter(self.state)
+        recorder = runlog.RunRecorder(trigger="web", started_by=self.state.started_by)
+        self.state.update(run_id=recorder.run_id)
         try:
             with LocalLock(self.paths.runtime, name="app.lock"):
-                rc = run_job(s, self.paths, rep, only=only or None, cancel=self.state.cancel)
+                rc = run_job(s, self.paths, rep, only=only or None, cancel=self.state.cancel, recorder=recorder)
         except LockHeld as e:
             rep.fail(f"{e}（start.bat など別の起動で実行中です）")
             rc = 3
@@ -113,8 +115,8 @@ class WebApp:
             rec = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        return {"started": rec.get("started"), "finished": rec.get("finished"),
-                "errors": rec.get("errors", [])[:20],
+        return {"started": rec.get("started"), "finished": rec.get("finished"), "run_id": rec.get("run_id"),
+                "result": rec.get("result"), "errors": rec.get("errors", [])[:20],
                 "results": [r for r in rec.get("results", []) if "output" in r][:50]}
 
     def status(self, since: int) -> Dict[str, Any]:
@@ -127,8 +129,49 @@ class WebApp:
             "settings_revision": settings_api.revision(self.app_root, self.paths.base),
             "last_run": self.last_run(),
             "server_time": datetime.now().isoformat(timespec="seconds"),
+            "logging": logsetup.status(),
         })
         return snap
+
+    # ---------- 履歴（実行記録・なぜなぜ） ----------
+    def _log_dirs(self) -> Tuple[Path, Path]:
+        cfg = logsetup.read_log_config(self.app_root, self.paths.base)
+        return Path(cfg["dir"]), self.paths.logs
+
+    def runs(self, q: Dict[str, list]) -> Dict[str, Any]:
+        target, local = self._log_dirs()
+        g = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
+        try:
+            limit = max(1, min(1000, int(g("limit", "200") or 200)))
+        except ValueError:
+            limit = 200
+        res = runlog.list_runs(target, local, limit=limit, failed_only=g("failed") == "1", host=g("host"))
+        for r in res["runs"]:
+            for it in r.get("items", []):
+                if it.get("code"):
+                    it["title"] = diagnose.title_of(it["code"])
+        res.update({"dir": str(target), "local": str(local), "this_host": logsetup.host_name()})
+        return res
+
+    def run_detail(self, run_id: str) -> Tuple[int, Dict[str, Any]]:
+        target, local = self._log_dirs()
+        try:
+            rec = runlog.load_run(run_id, target, local)
+        except ValueError as e:
+            return 400, {"error": str(e)}
+        if rec is None:
+            return 404, {"error": f"実行記録が見つかりません: {run_id}（保持日数を過ぎたか、ログの保存先が変わった可能性）"}
+        history = runlog.list_runs(target, local, limit=100000)["runs"]
+        cache: Dict[str, Any] = {}
+
+        def load(rid: str) -> Optional[Dict[str, Any]]:
+            if rid not in cache:
+                cache[rid] = runlog.load_run(rid, target, local)
+            return cache[rid]
+
+        analysis = diagnose.analyze(rec, history, load)
+        return 200, {"record": rec, "analysis": analysis, "sheet": diagnose.sheet_text(rec, analysis),
+                     "phases": diagnose.PHASES}
 
     # ---------- RNE ファイルの場所 ----------
     def resolve_rne(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -325,6 +368,11 @@ def make_handler(app: WebApp):
                         except ConfigError as e:
                             s, err = None, e
                         return self._json(200, {"checks": run_checks(s, err)})
+                    if u.path == "/api/runs":
+                        return self._json(200, app.runs(q))
+                    if u.path == "/api/runs/detail":
+                        code, body = app.run_detail((q.get("id") or [""])[0])
+                        return self._json(code, body)
                     if u.path == "/api/data/list":
                         return self._json(200, app.data_list())
                     if u.path == "/api/data/rows":
@@ -335,6 +383,9 @@ def make_handler(app: WebApp):
                         return self._json(200, settings_api.list_dir((q.get("path") or [""])[0], exts))
                 except settings_api.SettingsInputError as e:
                     return self._json(400, {"error": str(e)})
+                except Exception as e:  # noqa: BLE001
+                    log.exception("画面からの問い合わせで予期しないエラー: GET %s", u.path)
+                    return self._json(500, {"error": f"予期しないエラー: {type(e).__name__}: {e}（ログに詳細）"})
                 return self._json(404, {"error": "not found"})
             # 画面
             if not self._guard(api=False):
@@ -369,13 +420,17 @@ def make_handler(app: WebApp):
                         return self._json(409, {"error": "別のタブ（または別の操作）で設定が保存されています。"
                                                          "最新を読み込んでから、もう一度変更してください。",
                                                 "revision": current})
-                    rev, _ = settings_api.save_form(app.app_root, app.paths.base, data)
+                    rev, changes = settings_api.save_form(app.app_root, app.paths.base, data)
                     try:
                         load_settings(app.app_root, app.paths.base)
                         problems = []
                     except ConfigError as e:
                         problems = str(e).splitlines()
-                    log.info("設定を保存しました（画面から）")
+                    if changes:
+                        log.info("設定を保存しました（画面から、%d 件の変更）:\n  %s", len(changes), "\n  ".join(changes))
+                    else:
+                        log.info("設定を保存しました（画面から、変更なし）")
+                    logsetup.apply_settings(app.app_root, app.paths.base)
                     return self._json(200, {"revision": rev, "problems": problems})
                 if u.path == "/api/rne/resolve":
                     return self._json(200, app.resolve_rne(data))
@@ -393,13 +448,24 @@ def make_handler(app: WebApp):
             except settings_api.SettingsInputError as e:
                 return self._json(400, {"error": str(e)})
             except OSError as e:
+                log.exception("ファイルを保存できません: POST %s", u.path)
                 return self._json(500, {"error": f"ファイルを保存できません: {e}"})
+            except Exception as e:  # noqa: BLE001
+                log.exception("画面からの操作で予期しないエラー: POST %s", u.path)
+                return self._json(500, {"error": f"予期しないエラー: {type(e).__name__}: {e}（ログに詳細）"})
             return self._json(404, {"error": "not found"})
 
     return Handler
 
 
 # ---------- 起動 ----------
+def _log_dir_text(app_root: Path, paths: AppPaths) -> str:
+    try:
+        return logsetup.status().get("active") or str(paths.logs)
+    except Exception:  # noqa: BLE001
+        return str(paths.logs)
+
+
 def _server_settings(app_root: Path) -> Dict[str, Any]:
     raw = config_store.load_raw_settings(app_root)
     sv = raw.get("server", {}) or {}
@@ -466,7 +532,7 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
             return 0
         msg = ("RNE Converter は起動中ですが、画面に接続できません。少し待ってからもう一度起動するか、"
                "stop.bat で終了してから起動してください。")
-        bootstate.write("起動できませんでした", 50, error=msg, log_dir=str(paths.logs), directory=paths.runtime)
+        bootstate.write("起動できませんでした", 50, error=msg, log_dir=_log_dir_text(app_root, paths), directory=paths.runtime)
         notify(msg)
         return 3
 
@@ -490,7 +556,7 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
     if httpd is None:
         lock.__exit__(None, None, None)
         msg = f"画面用のポートを確保できませんでした（{tries[0]}〜{tries[-1]}）: {last_err}"
-        bootstate.write("起動できませんでした", 60, error=msg, log_dir=str(paths.logs), directory=paths.runtime)
+        bootstate.write("起動できませんでした", 60, error=msg, log_dir=_log_dir_text(app_root, paths), directory=paths.runtime)
         notify(msg)
         return 4
     httpd.daemon_threads = True
@@ -518,7 +584,7 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
         if ok:
             bootstate.write("起動しました", 100, url=url, directory=paths.runtime)
         else:
-            bootstate.write("起動できませんでした", 90, log_dir=str(paths.logs),
+            bootstate.write("起動できませんでした", 90, log_dir=_log_dir_text(app_root, paths),
                             error=f"画面のサーバーに接続できません: {url}", directory=paths.runtime)
         if ready is not None:
             ready.set()

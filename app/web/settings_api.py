@@ -41,6 +41,7 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
     sy = raw.get("symnavi", {})
     cs = raw.get("cscript", {})
     lk = raw.get("lock", {})
+    lg = raw.get("log", {}) or {}
     cred = config_store.load_credentials(local_base)
     form = {
         "output": {
@@ -69,6 +70,8 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
             "dde_timeout_sec": sy.get("dde_timeout_sec", 120),
         },
         "cscript": {"path": cs.get("path", r"C:\Windows\System32\cscript.exe")},
+        "log": {"dir": lg.get("dir", "{LOCALAPPDATA}/logs"), "keep_days": lg.get("keep_days", 90),
+                "debug": bool(lg.get("debug", False))},
         "rne_list": config_store.load_raw_rne_list(app_root),
         "credentials": {"id": cred["id"], "has_password": bool(cred["pass"])},
     }
@@ -77,6 +80,9 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
         "tsv_dir": expand_path(form["extract"]["tsv_dir"], app_root, local_base),
         "save_dir": expand_path(form["output"]["save_dir"], app_root, local_base),
         "credentials_file": str(config_store.credentials_path(local_base)),
+        "log_dir": (expand_path(form["log"]["dir"], app_root, local_base) if str(form["log"]["dir"]).strip()
+                    else str(local_base / "logs")),
+        "log_local": str(local_base / "logs"),
     }
     form["revision"] = revision(app_root, local_base)
     return form
@@ -113,6 +119,7 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
     sy = form.get("symnavi", {}) or {}
     cs = form.get("cscript", {}) or {}
     lk = form.get("lock", {}) or {}
+    lg = form.get("log", {}) or {}
     mode = _text(e.get("mode")) or "symnavi"
     if mode not in ("symnavi", "tsv_dir"):
         raise SettingsInputError(f"抽出方式が不正です: {mode}")
@@ -143,6 +150,9 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 120), "保存完了待ち秒数", 10, 3600),
         },
         "cscript": {"path": _text(cs.get("path"))},
+        "log": {"dir": _text(lg.get("dir")) or "{LOCALAPPDATA}/logs",
+                "keep_days": _int(lg.get("keep_days", 90), "ログの保持日数", 1, 3650),
+                "debug": bool(lg.get("debug", False))},
     }
 
     rne_list = []
@@ -174,12 +184,43 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
     else:
         new_pass_final = new_pass if new_pass else current["pass"]
 
+    # 何を変えたかを残す（設定の変更は、なぜなぜで「前回と何が違うか」を辿る手がかりになる）
+    before_settings = _flatten(config_store.load_raw_settings(app_root))
+    before_rne = config_store.load_raw_rne_list(app_root)
+
     # 全部検証してから書く（途中で失敗して半分だけ保存、を避ける）
     config_store.save_settings(app_root, updates)
     config_store.save_rne_list(app_root, rne_list)
+    changes = []
+    after_settings = _flatten(config_store.load_raw_settings(app_root))
+    for k in sorted(set(before_settings) | set(after_settings)):
+        if before_settings.get(k) != after_settings.get(k):
+            changes.append(f"{k}: {before_settings.get(k, '（無し）')} → {after_settings.get(k, '（無し）')}")
+    after_rne = config_store.load_raw_rne_list(app_root)
+    if _rne_view(before_rne) != _rne_view(after_rne):
+        changes.append(f"RNE 一覧: {_rne_view(before_rne)} → {_rne_view(after_rne)}")
     if new_id != current["id"] or new_pass_final != current["pass"]:
         config_store.save_credentials(local_base, new_id, new_pass_final)
-    return revision(app_root, local_base), []
+        if new_id != current["id"]:
+            changes.append("認証: ログイン ID を変更")
+        if new_pass_final != current["pass"]:
+            changes.append("認証: パスワードを" + ("削除" if not new_pass_final else "変更"))
+    return revision(app_root, local_base), changes
+
+
+def _flatten(d: Dict[str, Any], prefix: str = "") -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in (d or {}).items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(_flatten(v, key + "."))
+        else:
+            out[key] = v
+    return out
+
+
+def _rne_view(lst: List[Dict[str, Any]]) -> str:
+    return "; ".join(f"{'' if r.get('enabled', True) else '(無効)'}{r.get('output')}={r.get('rne')}" for r in lst or [])
 
 
 def list_dir(path_text: str, exts: Tuple[str, ...] = (".rne",)) -> Dict[str, Any]:

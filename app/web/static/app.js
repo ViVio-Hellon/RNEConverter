@@ -74,6 +74,7 @@
     try { localStorage.setItem("rne-tab", name); } catch (_) { /* 使えなくてもよい */ }
     if (name === "run") loadChecks();
     if (name === "data") loadDataList();
+    if (name === "history") loadRuns();
   }
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => selectTab(t.dataset.tab)));
 
@@ -91,6 +92,7 @@
     $("f-cred-pass").placeholder = form.credentials.has_password ? "登録済み（変更する時だけ入力）" : "未登録";
     $("cred-hint").textContent = `保存先: ${form.resolved.credentials_file}（この PC のユーザー領域。パスワードは画面に表示しません）`;
     $("rne-dir-resolved").textContent = `実際のフォルダ: ${form.resolved.rne_dir}`;
+    $("log-dir-resolved").textContent = `実際のフォルダ: ${form.resolved.log_dir}`;
     renderRneRows(form.rne_list);
     checkRneFiles();
   }
@@ -301,12 +303,19 @@
     const res = $("result");
     if (!s.running && s.result) { res.hidden = false; res.textContent = s.result; res.classList.toggle("err", s.result_ok === false); }
     else res.hidden = true;
+    const ra = $("result-actions");
+    ra.hidden = !(s.run_id && !s.running && s.result);
+    $("result-runid").textContent = s.run_id ? `実行番号 ${s.run_id}` : "";
+    $("btn-open-run").dataset.run = s.run_id || "";
+    $("btn-open-run").textContent = s.result_ok === false ? "履歴で原因を見る（なぜなぜ）" : "履歴で記録を見る";
+    renderLogFile(s.logging);
     const conn = $("conn");
     if (st.connFails === 0) { conn.className = "conn " + (s.running ? "conn-run" : "conn-ok"); conn.textContent = s.running ? "実行中" : "接続中"; }
     updateRunButtons();
     if (st.lastJob && s.job_id === st.lastJob && !s.running && st.wasRunning) {
       loadChecks();
       if (!$("panel-data").hidden) { loadDataList(); loadRows(); }
+      if (!$("panel-history").hidden) { hs.id = ""; loadRuns(); }
     }
     st.wasRunning = s.running; st.lastJob = s.job_id;
     renderLastRun(s.last_run);
@@ -314,9 +323,19 @@
 
   function renderLastRun(lr) {
     const box = $("last-run");
+    $("hist-dot").hidden = !(lr && lr.errors && lr.errors.length);
+    const key = lr ? JSON.stringify(lr) : "";
+    if (box.dataset.key === key) return;   // 毎秒の描き直しでボタンが押せなくならないように
+    box.dataset.key = key;
     if (!lr) { box.textContent = "記録はまだありません"; box.className = "muted"; return; }
     box.className = ""; box.textContent = "";
-    box.appendChild(el("div", "hint", `${lr.started} 〜 ${lr.finished}`));
+    const head = el("div", "last-head");
+    head.appendChild(el("span", "hint", `${lr.started} 〜 ${lr.finished}${lr.run_id ? "　実行番号 " + lr.run_id : ""}`));
+    if (lr.run_id) {
+      const b = el("button", "btn btn-small", lr.errors && lr.errors.length ? "履歴で原因を見る" : "履歴で見る"); b.type = "button";
+      b.addEventListener("click", () => openRun(lr.run_id)); head.appendChild(b);
+    }
+    box.appendChild(head);
     const ul = el("ul", "checks");
     (lr.results || []).forEach((r) => {
       const li = el("li"); const ok = r.status === "ok";
@@ -405,7 +424,153 @@
   $("data-next").addEventListener("click", () => { ds.offset += ds.limit; loadRows(); });
   $("data-refresh").addEventListener("click", () => { loadDataList(); loadRows(); });
 
+  // ---------------- 履歴（後追い・なぜなぜ） ----------------
+  const hs = { id: "", sheet: "" };
+  const RESULT = { ok: ["完了", "lv-ok"], partial: ["一部失敗", "lv-warn"], error: ["失敗", "lv-error"], cancelled: ["中断", "lv-warn"], running: ["実行中", "lv-warn"] };
+  const fmtTime = (iso) => (iso || "").replace("T", " ");
+
+  async function loadRuns() {
+    const params = new URLSearchParams({ failed: $("hist-failed").checked ? "1" : "", host: $("hist-host").value, limit: "300" });
+    let r;
+    try { r = await api("/api/runs?" + params); } catch (e) { return; }
+    const ul = $("hist-list"); ul.textContent = "";
+    if (!r.ok) { ul.appendChild(el("li", "muted", r.data.error || "読めません")); return; }
+    const d = r.data;
+    const sel = $("hist-host"), cur = sel.value;
+    sel.textContent = ""; sel.appendChild(new Option("すべての PC", ""));
+    d.hosts.forEach((h) => sel.appendChild(new Option(h === d.this_host ? `${h}（この PC）` : h, h)));
+    sel.value = d.hosts.includes(cur) ? cur : "";
+    $("hist-where").textContent = `記録の場所: ${d.dir}${d.local !== d.dir ? `（届かなかった時の分: ${d.local}）` : ""}　${d.total} 件` +
+      (d.notes && d.notes.length ? `　※ ${d.notes.join(" / ")}` : "");
+    if (!d.runs.length) ul.appendChild(el("li", "muted", $("hist-failed").checked ? "失敗した実行はありません" : "記録はまだありません（実行すると残ります）"));
+    d.runs.forEach((run) => {
+      const li = el("li"); const b = el("button"); b.type = "button"; b.dataset.run = run.run_id;
+      if (run.run_id === hs.id) b.setAttribute("aria-current", "true");
+      const [lbl, cls] = RESULT[run.result] || [run.result, "lv-warn"];
+      const top = el("span", "hr-top"); top.append(el("span", "lv " + cls, lbl), el("span", "hr-time", fmtTime(run.started).slice(5, 16)), el("span", "hr-host", run.host || ""));
+      b.appendChild(top);
+      const bad = (run.items || []).filter((i) => i.status !== "ok");
+      const line = bad.length ? bad.map((i) => `${i.output}${i.code ? " " + i.code : ""}`).join("、") : (run.items || []).map((i) => i.output).join("、");
+      b.appendChild(el("span", "hr-sub", line || (run.errors || [])[0] || ""));
+      b.addEventListener("click", () => loadRunDetail(run.run_id));
+      li.appendChild(b); ul.appendChild(li);
+    });
+    if (!hs.id && d.runs.length) loadRunDetail(d.runs[0].run_id);
+  }
+  $("hist-refresh").addEventListener("click", loadRuns);
+  $("hist-failed").addEventListener("change", loadRuns);
+  $("hist-host").addEventListener("change", loadRuns);
+
+  function openRun(id) { if (!id) return; hs.id = ""; selectTab("history"); loadRunDetail(id); }
+  $("btn-open-run").addEventListener("click", (e) => openRun(e.currentTarget.dataset.run));
+
+  function kvList(pairs) {
+    const dl = el("dl", "kv"); pairs.forEach(([k, v]) => { if (v === undefined || v === null || v === "") return; dl.append(el("dt", "", k), el("dd", "", String(v))); }); return dl;
+  }
+  function section(title, nodes, cls) { const d = el("div", "hd-sec" + (cls ? " " + cls : "")); d.appendChild(el("h3", "", title)); nodes.forEach((n) => n && d.appendChild(n)); return d; }
+  function bullet(list, empty) { const ul = el("ul", "hd-list"); (list && list.length ? list : [empty]).forEach((t) => ul.appendChild(el("li", list && list.length ? "" : "muted", t))); return ul; }
+  function fold(summary, node, open) { const d = el("details", "hd-fold"); if (open) d.open = true; d.appendChild(el("summary", "", summary)); d.appendChild(node); return d; }
+  function preText(text) { return el("pre", "log hd-pre", text); }
+
+  const SHORT = { prepare: "準備", extract: "抽出", convert: "変換", build: "生成", publish: "配布" };
+  function timeline(item, phases) {
+    const total = (item.phases || []).reduce((a, p) => a + (p.seconds || 0), 0) || 1;
+    const box = el("div", "tl");
+    (item.phases || []).forEach((p) => {
+      const seg = el("div", "tl-seg" + (p.failed ? " failed" : ""));
+      seg.style.flexGrow = String(Math.max(0.04, (p.seconds || 0) / total));
+      seg.title = `${phases[p.name] || p.name}: ${p.seconds == null ? "?" : p.seconds.toFixed(1)} 秒　${p.last_text || ""}`;
+      seg.appendChild(el("span", "", `${SHORT[p.name] || p.name}${p.seconds == null ? "" : " " + Math.round(p.seconds) + "s"}`));
+      box.appendChild(seg);
+    });
+    return box;
+  }
+
+  async function loadRunDetail(id) {
+    hs.id = id;
+    document.querySelectorAll("#hist-list button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.run === id));
+    const body = $("hist-body"); body.textContent = ""; body.appendChild(el("p", "muted", "読み込み中…"));
+    let r;
+    try { r = await api("/api/runs/detail?id=" + encodeURIComponent(id)); } catch (e) { return; }
+    if (hs.id !== id) return;
+    body.textContent = "";
+    if (!r.ok) { body.appendChild(el("p", "muted", r.data.error || "読めません")); $("hist-copy").hidden = true; return; }
+    const rec = r.data.record, an = r.data.analysis, phases = r.data.phases || {};
+    hs.sheet = r.data.sheet; $("hist-copy").hidden = false; $("hist-sheet").hidden = true;
+    const [lbl] = RESULT[rec.result] || [rec.result];
+    $("hist-title").textContent = `${fmtTime(rec.started)}　${lbl}`;
+    body.appendChild(kvList([["実行番号", rec.run_id], ["日時", `${fmtTime(rec.started)} 〜 ${fmtTime(rec.finished)}（${rec.seconds} 秒）`],
+      ["PC / 利用者", `${rec.host} / ${rec.user}`], ["ツールの版", rec.version], ["起動元", rec.trigger], ["結果", `${lbl}（rc=${rec.rc}）`]]));
+
+    // 出力ごとの結果と段階
+    const tbl = el("table", "items"); const th = el("thead"); const htr = el("tr");
+    ["出力名", "状態", "行数", "所要", "段階（どこで止まったか）"].forEach((h) => htr.appendChild(el("th", "", h))); th.appendChild(htr); tbl.appendChild(th);
+    const tb = el("tbody");
+    (rec.items || []).forEach((it) => {
+      const tr = el("tr"); const stc = el("td");
+      const map = { ok: ["完了", "ok"], error: ["失敗", "error"], cancelled: ["中断", "error"], running: ["途中", "running"] };
+      const [l2, c2] = map[it.status] || [it.status, "waiting"];
+      stc.appendChild(el("span", "st st-" + c2, l2 + (it.error && it.error.code ? " " + it.error.code : "")));
+      const tlc = el("td", "tl-cell"); tlc.appendChild(timeline(it, phases));
+      tr.append(el("td", "", it.output), stc, el("td", "", it.rows != null ? Number(it.rows).toLocaleString() : ""), el("td", "", it.seconds != null ? it.seconds + " 秒" : ""), tlc);
+      tb.appendChild(tr);
+    });
+    if (!(rec.items || []).length) { const tr = el("tr"); tr.appendChild(el("td", "muted", "RNE の処理に入る前に終わっています")); tb.appendChild(tr); }
+    tbl.appendChild(tb); const tw = el("div", "table-wrap"); tw.appendChild(tbl); body.appendChild(section("結果", [tw]));
+
+    // 失敗ごとのなぜなぜ材料
+    (an.items || []).forEach((a) => {
+      const box = el("div", "why card-sub");
+      box.appendChild(el("h3", "why-title", `${a.output || ""} — ${a.title}（${a.code}）`));
+      box.appendChild(kvList([["発生箇所", a.phase_label], ["メッセージ", a.message]]));
+      if (a.common) box.appendChild(el("p", "why-note", a.common));
+      const rc = a.recurrence || {};
+      if (rc.count > 1) box.appendChild(el("p", "why-note", `再発: 直近 ${rc.days} 日で同じ失敗が ${rc.count} 回（今回を含む。初回 ${fmtTime(rc.first)}、PC: ${(rc.hosts || []).join(", ")}）。同じ期間の成功 ${rc.ok_count} 回`));
+      box.appendChild(section("事実（記録から）", [bullet(a.facts, "（記録なし）")]));
+      if (a.last_ok) box.appendChild(section(`前回成功（${fmtTime(a.last_ok.started)}、${a.last_ok.host}）からの変化`, [bullet(a.changes, "記録上の変化はありません（設定・版・PC・RNE ファイル・プロセス数・所要時間）")]));
+      else box.appendChild(section("前回成功からの変化", [el("p", "muted", "記録の範囲に前回の成功が見つかりません")]));
+      const cl = el("ul", "cand");
+      (a.candidates || []).forEach((c, i) => {
+        const li = el("li"); const lab = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.id = `cand-${a.output}-${i}`;
+        lab.htmlFor = cb.id; lab.append(cb, el("span", "cand-cause", c.cause)); li.append(lab, el("div", "cand-check", "確かめ方: " + c.check)); cl.appendChild(li);
+      });
+      box.appendChild(section("なぜ？の候補（事実で 1 つずつ確かめて消す）", [cl, el("p", "hint", "チェックは見るだけの目印で、保存はしません。分析はコピーしたシートに書いてください。")]));
+      if (a.tail && a.tail.length) box.appendChild(fold(`失敗までのログ（直前 ${a.tail.length} 行）`, preText(a.tail.join("\n"))));
+      if (a.traceback) box.appendChild(fold("詳細（開発担当向け: 例外の連鎖とトレースバック）", preText((a.chain || []).map((c) => `${c.type}: ${c.message}`).join("\n  ← ") + "\n\n" + a.traceback)));
+      body.appendChild(box);
+    });
+    if (!(an.items || []).length) body.appendChild(el("p", "result", "この実行に失敗はありません。"));
+
+    // 環境と設定の控え、全ログ
+    const env = rec.environment || {};
+    const pp = (o) => o ? Object.entries(o).map(([k, v]) => `${k}=${v}`).join(", ") : "";
+    body.appendChild(fold("環境（PC・Python・残っていたプロセス）", kvList([["OS", env.os], ["Python", `${env.python || ""}（${env.python_bits || "?"}bit）`],
+      ["作業フォルダの空き", env.work_free_mb != null ? Number(env.work_free_mb).toLocaleString() + " MB" : ""], ["実行前のプロセス数", pp(env.processes_before)], ["実行後のプロセス数", pp(env.processes_after)]])));
+    const st = rec.settings || {};
+    body.appendChild(fold("この時の設定（控え。パスワードは残していません）", kvList(Object.entries(st).filter(([k]) => k !== "rne_list").map(([k, v]) => [k, v])
+      .concat((st.rne_list || []).map((x) => [`RNE ${x.output}`, `${x.rne}${x.enabled ? "" : "（無効）"}`])))));
+    const evs = rec.events || [];
+    body.appendChild(fold(`この実行のログ（${evs.length} 行${rec.events_dropped ? `、途中 ${rec.events_dropped} 行省略` : ""}）`,
+      preText(evs.map((e) => `+${Number(e.t).toFixed(1)}s ${e.lv.padEnd(7)} ${e.msg}${e.exc ? "\n" + e.exc : ""}`).join("\n"))));
+    body.appendChild(fold("なぜなぜ分析シート（コピーされる内容）", preText(hs.sheet)));
+  }
+
+  $("hist-copy").addEventListener("click", async () => {
+    if (!hs.sheet) return;
+    try { await navigator.clipboard.writeText(hs.sheet); toast("なぜなぜ分析シートをコピーしました。Excel やメールに貼り付けてください"); return; } catch (_) { /* 下で手動コピー */ }
+    const ta = $("hist-sheet"); ta.hidden = false; ta.value = hs.sheet; ta.focus(); ta.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    toast(ok ? "なぜなぜ分析シートをコピーしました" : "自動でコピーできません。選択された文章を Ctrl+C でコピーしてください");
+  });
+
   // ---------------- ログ ----------------
+  function renderLogFile(lg) {
+    if (!lg) return;
+    let t = `ログファイル: ${lg.file}（保持 ${lg.keep_days} 日。行頭の [実行番号] で 1 回分を検索できます）`;
+    if (lg.fallback) t = `ログの保存先 ${lg.target} に書けないため、この PC の ${lg.active} に書いています（${lg.reason}）。届くようになったら戻ります。　` + t;
+    const p = $("log-file"); if (p.textContent !== t) p.textContent = t;
+    p.classList.toggle("warn-text", !!lg.fallback);
+  }
   const LOG_MAX = 2000;
   const logLines = [];
   function appendLog(lines) {
@@ -503,7 +668,8 @@
   document.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
     const inp = document.querySelector(`[data-k="${b.dataset.pick}"]`);
     let start = inp.value;
-    if (start.includes("{APP_ROOT}") && st.form) start = b.dataset.pick === "extract.rne_dir" ? st.form.resolved.rne_dir : (b.dataset.pick === "extract.tsv_dir" ? st.form.resolved.tsv_dir : "");
+    const resolvedKey = { "extract.rne_dir": "rne_dir", "extract.tsv_dir": "tsv_dir", "output.save_dir": "save_dir", "log.dir": "log_dir" }[b.dataset.pick];
+    if (start.includes("{") && st.form) start = (resolvedKey && st.form.resolved[resolvedKey]) || "";
     if (b.dataset.pickKind === "file") start = start.replace(/[\\/][^\\/]*$/, "");
     openPicker({ kind: b.dataset.pickKind, ext: b.dataset.pickExt || "", start, onChoose: (p) => { inp.value = p; markDirty(); if (b.dataset.pick === "extract.rne_dir") checkRneFiles(); } });
   }));

@@ -45,5 +45,10 @@
   },
   "backup": {
     "min_size_bytes": 90000
+  },
+  "log": {
+    "dir": "{LOCALAPPDATA}/logs",
+    "keep_days": 90,
+    "debug": false
   }
 }

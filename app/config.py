@@ -73,6 +73,13 @@ class LockConfig:
 
 
 @dataclass
+class LogConfig:
+    dir: str = ""                  # 空 = この PC（%LOCALAPPDATA%\RNEConverter\logs）。共有フォルダも可
+    keep_days: int = 90            # この日数を過ぎた「この PC の」ログと実行記録を消す
+    debug: bool = False            # 詳しく記録する（DEBUG 行もファイルに出す）
+
+
+@dataclass
 class BackupConfig:
     min_size_bytes: int = 90000
 
@@ -105,6 +112,7 @@ class Settings:
     extract: ExtractConfig = field(default_factory=ExtractConfig)
     lock: LockConfig = field(default_factory=LockConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
+    log: LogConfig = field(default_factory=LogConfig)
     rne_list: List[RneEntry] = field(default_factory=list)
     backup_list: List[BackupEntry] = field(default_factory=list)
     credentials: Dict[str, str] = field(default_factory=dict)
@@ -146,6 +154,7 @@ def load_settings(app_root: Path, local_base: Path) -> Settings:
         extract=_fill(ExtractConfig, raw.get("extract")),
         lock=_fill(LockConfig, raw.get("lock")),
         backup=_fill(BackupConfig, raw.get("backup")),
+        log=_fill(LogConfig, raw.get("log")),
     )
 
     rne_raw = _read_json(cfg_dir / "rne_list.json") or []
@@ -157,6 +166,7 @@ def load_settings(app_root: Path, local_base: Path) -> Settings:
     s.output.save_dir = expand_path(s.output.save_dir, app_root, local_base)
     s.extract.rne_dir = expand_path(s.extract.rne_dir, app_root, local_base)
     s.extract.tsv_dir = expand_path(s.extract.tsv_dir, app_root, local_base)
+    s.log.dir = expand_path(s.log.dir, app_root, local_base) if s.log.dir else ""
     for b in s.backup_list:
         b.source_dir = expand_path(b.source_dir, app_root, local_base)
         b.target_dir = expand_path(b.target_dir, app_root, local_base)
@@ -188,6 +198,11 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
         errors.append("output.journal_mode=WAL は共有フォルダでは使えません（同一ホストの共有メモリが前提）")
     if s.output.csv_encoding.lower().replace("_", "-") not in ("cp932", "shift-jis", "utf-8", "utf-8-sig", "utf8", "utf8-sig"):
         errors.append(f"output.csv_encoding が不正です: {s.output.csv_encoding}")
+    try:
+        if int(s.log.keep_days) < 1:
+            errors.append(f"log.keep_days は 1 以上にしてください: {s.log.keep_days}")
+    except (TypeError, ValueError):
+        errors.append(f"log.keep_days が数値ではありません: {s.log.keep_days}")
     if s.extract.mode not in ("symnavi", "tsv_dir"):
         errors.append(f"extract.mode が不正です: {s.extract.mode}")
     if not s.rne_list:

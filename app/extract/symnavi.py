@@ -63,7 +63,11 @@ atexit.register(kill_children)
 
 
 class ExtractError(Exception):
-    pass
+    """code はエラーコード（diagnose.CATALOG。例: SYM-004 = SymNavi の結果が届かない）。"""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class VbsRunner:
@@ -76,7 +80,7 @@ class VbsRunner:
             on_line: Optional[Callable[[str], None]] = None) -> str:
         """VBScript を実行し、標準出力を 1 行ずつ on_line に渡す（進捗表示用）。"""
         if sys.platform != "win32":
-            raise ExtractError("VBScript の実行は Windows でのみ可能です（検証には extract.mode=tsv_dir を使ってください）")
+            raise ExtractError("VBScript の実行は Windows でのみ可能です（検証には extract.mode=tsv_dir を使ってください）", "ENV-002")
         cscript = self.cfg.path or "cscript.exe"
         cmd: List[str] = [cscript, "//Nologo", str(script), *[str(a) for a in args]]
         log.info("cscript: %s", " ".join(cmd))
@@ -85,7 +89,7 @@ class VbsRunner:
         try:
             proc = _register(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=creation))
         except FileNotFoundError as e:
-            raise ExtractError(f"cscript が見つかりません: {cscript}") from e
+            raise ExtractError(f"cscript が見つかりません: {cscript}", "ENV-002") from e
         deadline = time.time() + self.cfg.timeout_sec
         assert proc.stdout is not None
         try:
@@ -98,17 +102,18 @@ class VbsRunner:
                         on_line(line)
                 if time.time() > deadline:
                     proc.kill()
-                    raise ExtractError(f"VBScript がタイムアウトしました ({self.cfg.timeout_sec}s): {script.name}")
+                    raise ExtractError(f"VBScript がタイムアウトしました ({self.cfg.timeout_sec}s): {script.name}", "SYM-005")
             rc = proc.wait(timeout=max(1.0, deadline - time.time()))
         except subprocess.TimeoutExpired as e:
             proc.kill()
-            raise ExtractError(f"VBScript がタイムアウトしました ({self.cfg.timeout_sec}s): {script.name}") from e
+            raise ExtractError(f"VBScript がタイムアウトしました ({self.cfg.timeout_sec}s): {script.name}", "SYM-005") from e
         finally:
             proc.stdout.close()
             _unregister(proc)
         out = "\n".join(lines)
         if rc != 0:
-            raise ExtractError(f"VBScript が失敗しました ({script.name} rc={rc}): {out.strip()[-500:]}")
+            code = "XLS-001" if script.stem == "xls_to_tsv" else ("RNE-001" if rc == 3 else "SYM-099")
+            raise ExtractError(f"VBScript が失敗しました ({script.name} rc={rc}): {out.strip()[-500:]}", code)
         return out
 
 
@@ -168,7 +173,7 @@ class SymNaviExtractor(Extractor):
 
     def _start(self) -> subprocess.Popen:
         if not Path(self.cfg.exe).exists():
-            raise ExtractError(f"SymNavi が見つかりません: {self.cfg.exe}")
+            raise ExtractError(f"SymNavi が見つかりません: {self.cfg.exe}", "SYM-001")
         cmd = self._command_line()
         log.info("SymNavi 起動: %s", cmd.replace(self.cred["pass"], "****"))
         si = None
@@ -200,7 +205,7 @@ class SymNaviExtractor(Extractor):
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
         if not rne_path.exists():
-            raise ExtractError(f"RNE ファイルがありません: {rne_path}")
+            raise ExtractError(f"RNE ファイルがありません: {rne_path}", "RNE-001")
         report = progress or (lambda frac, text: None)
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}_{os.getpid()}"
         # SymNavi に渡す保存先は**短いパス**にする（旧 VBA は「xlsm と同じフォルダ\TempYYMMDD.xls」
@@ -260,16 +265,16 @@ class SymNaviExtractor(Extractor):
                         f"SymNavi の結果が {self.cfg.dde_timeout_sec} 秒たっても届きませんでした（{rne_path.name}）。"
                         "保存先ファイルも、Excel のブックもできていません。"
                         "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
-                        "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。") from e
+                        "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004") from e
                 if "rc=4" in str(e):
                     raise ExtractError(
                         f"SymNavi に接続できませんでした（{self.cfg.startup_wait_sec} 秒）。SymNavi.exe の場所、"
-                        "ログイン ID / パスワード、サーバー名を確認してください。") from e
+                        "ログイン ID / パスワード、サーバー名を確認してください。", "SYM-002") from e
                 if "rc=5" in str(e):
-                    raise ExtractError(f"SymNavi が RNE を開けませんでした: {rne_path}。{str(e)[-200:]}") from e
+                    raise ExtractError(f"SymNavi が RNE を開けませんでした: {rne_path}。{str(e)[-200:]}", "SYM-003") from e
                 raise
             if not xls.exists() or xls.stat().st_size == 0:
-                raise ExtractError(f"SymNavi の保存結果がありません: {xls}")
+                raise ExtractError(f"SymNavi の保存結果がありません: {xls}", "SYM-004")
             log.info("xls 取得: %s (%d bytes)", xls, xls.stat().st_size)
             report(0.6, f"xls を読み込んでいます ({xls.stat().st_size:,} bytes)")
 
@@ -284,7 +289,7 @@ class SymNaviExtractor(Extractor):
             self.runner.run(VBS_DIR / "xls_to_tsv.vbs", [str(xls), self.cfg.sheet_name, str(tsv)], on_line=tsv_line)
             report(1.0, "抽出完了")
             if not tsv.exists():
-                raise ExtractError(f"TSV が作られませんでした: {tsv}")
+                raise ExtractError(f"TSV が作られませんでした: {tsv}", "XLS-001")
             ok = True
             return tsv
         finally:
@@ -310,4 +315,4 @@ class TsvDirExtractor(Extractor):
                 if progress:
                     progress(1.0, f"TSV を使用: {p.name}")
                 return p
-        raise ExtractError(f"TSV が見つかりません: {cand}")
+        raise ExtractError(f"TSV が見つかりません: {cand}", "TSV-002")

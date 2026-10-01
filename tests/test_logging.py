@@ -1,0 +1,295 @@
+"""後追い用のログと実行記録、なぜなぜ分析の材料の試験。"""
+import json
+import logging
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from app import diagnose, logsetup, runlog
+from app import main as app_main
+from app.config import RneEntry, Settings
+from app.extract.symnavi import ExtractError
+from app.main import run_job
+from app.paths import AppPaths
+from app.progress import ConsoleReporter
+
+FIXTURE = Path(__file__).parent / "fixtures" / "SAMPLE.tsv"
+
+
+def reset_logging():
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+        if isinstance(h, logsetup.AsyncFileHandler):
+            h.close()
+    logsetup._state["handler"] = None
+
+
+class AsyncFileHandlerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.logger = logging.getLogger("rneconverter.test.async")
+        self.logger.propagate = False
+        self.logger.setLevel(logging.INFO)
+
+    def tearDown(self):
+        for h in list(self.logger.handlers):
+            self.logger.removeHandler(h)
+            h.close()
+        self.tmp.cleanup()
+
+    def today_file(self, folder):
+        return Path(folder) / logsetup.log_file_name(time.strftime("%Y%m%d"))
+
+    def test_writes_dated_file_with_run_id(self):
+        h = logsetup.AsyncFileHandler(self.base / "share", self.base / "local")
+        self.logger.addHandler(h)
+        logsetup.set_run_id("20261001-091503-PCX")
+        try:
+            self.logger.info("抽出開始")
+        finally:
+            logsetup.set_run_id(None)
+        self.logger.info("待機中")
+        self.assertTrue(h.flush_wait(5))
+        text = self.today_file(self.base / "share").read_text(encoding="utf-8")
+        self.assertIn("[20261001-091503-PCX] rneconverter.test.async: 抽出開始", text)
+        self.assertIn("[-] rneconverter.test.async: 待機中", text)
+        self.assertFalse((self.base / "local").exists())
+
+    def test_falls_back_to_local_and_returns(self):
+        blocker = self.base / "share"
+        blocker.write_text("ファイルなのでフォルダを作れない", encoding="utf-8")
+        h = logsetup.AsyncFileHandler(blocker, self.base / "local")
+        self.logger.addHandler(h)
+        with mock.patch.object(logsetup, "RETRY_SEC", 0):
+            self.logger.error("共有に書けない間の行")
+            self.assertTrue(h.flush_wait(5))
+            self.assertTrue(h.status()["fallback"])
+            local = self.today_file(self.base / "local").read_text(encoding="utf-8")
+            self.assertIn("共有に書けない間の行", local)
+            self.assertIn("ログの保存先", local)            # 切り替えた理由を残す
+            blocker.unlink()                                # 共有が戻った
+            self.logger.info("戻ったあとの行")
+            self.assertTrue(h.flush_wait(5))
+        shared = self.today_file(blocker).read_text(encoding="utf-8")
+        self.assertIn("戻ったあとの行", shared)
+        self.assertIn("この PC の", shared)                 # 間の行がどこにあるかを書く
+        self.assertFalse(h.status()["fallback"])
+
+    def test_slow_target_does_not_block_caller(self):
+        h = logsetup.AsyncFileHandler(self.base / "share", self.base / "local")
+        gate = threading.Event()
+        orig = h._append
+
+        def slow_append(folder, day, lines):
+            gate.wait(5)
+            return orig(folder, day, lines)
+
+        h._append = slow_append
+        self.logger.addHandler(h)
+        t0 = time.time()
+        for i in range(200):
+            self.logger.info("行 %d", i)
+        self.assertLess(time.time() - t0, 1.0)              # 書込が詰まっても呼び出し側は待たない
+        gate.set()
+        self.assertTrue(h.flush_wait(5))
+        self.assertEqual(self.today_file(self.base / "share").read_text(encoding="utf-8").count("行 "), 200)
+
+    def test_set_target(self):
+        h = logsetup.AsyncFileHandler(self.base / "a", self.base / "local")
+        self.logger.addHandler(h)
+        self.logger.info("前")
+        h.set_target(self.base / "b")
+        self.logger.info("後")
+        self.assertTrue(h.flush_wait(5))
+        self.assertIn("前", self.today_file(self.base / "a").read_text(encoding="utf-8"))
+        b = self.today_file(self.base / "b").read_text(encoding="utf-8")
+        self.assertIn("後", b)
+        self.assertIn("ログの保存先を変更しました", b)
+
+    def test_cleanup_only_own_old_files(self):
+        d = self.base / "logs"
+        d.mkdir()
+        host = logsetup.host_name()
+        old = (datetime.now() - timedelta(days=40)).strftime("%Y%m%d")
+        new = datetime.now().strftime("%Y%m%d")
+        for name in (f"rneconverter_{host}_{old}.log", f"rneconverter_{host}_{new}.log", f"rneconverter_OTHERPC_{old}.log"):
+            (d / name).write_text("x", encoding="utf-8")
+        self.assertEqual(logsetup.cleanup_old([d], 30), 1)
+        self.assertEqual(sorted(p.name for p in d.iterdir()),
+                         sorted([f"rneconverter_{host}_{new}.log", f"rneconverter_OTHERPC_{old}.log"]))
+
+
+class RunRecordTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.paths = AppPaths("RNELogTest", base / "local").ensure()
+        self.share = base / "share"
+        self.share.mkdir()
+        self.logdir = base / "logshare"
+        rne = base / "rne"
+        rne.mkdir()
+        for n in ("A", "B"):
+            shutil.copy(FIXTURE, rne / f"{n}.tsv")
+            (rne / f"{n}.RNE").write_text("x", encoding="utf-8")
+        s = Settings()
+        s.extract.mode = "tsv_dir"
+        s.extract.rne_dir = str(rne)
+        s.extract.tsv_dir = str(rne)
+        s.output.save_dir = str(self.share)
+        s.output.replace_wait_sec = 0
+        s.log.dir = str(self.logdir)
+        s.rne_list = [RneEntry(rne="A.RNE", output="A"), RneEntry(rne="B.RNE", output="B"),
+                      RneEntry(rne="C.RNE", output="C")]
+        self.s = s
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def runs(self):
+        return runlog.list_runs(self.logdir, self.paths.logs)["runs"]
+
+    def test_record_and_index(self):
+        rc = run_job(self.s, self.paths, ConsoleReporter())
+        self.assertEqual(rc, 1)                                  # C は TSV が無いので失敗
+        runs = self.runs()
+        self.assertEqual(len(runs), 1)
+        run_id = runs[0]["run_id"]
+        self.assertRegex(run_id, runlog.RUN_ID_RE)
+        self.assertEqual(runs[0]["result"], "partial")
+        rec = runlog.load_run(run_id, self.logdir, self.paths.logs)
+        items = {i["output"]: i for i in rec["items"]}
+        self.assertEqual(items["A"]["status"], "ok")
+        self.assertEqual([p["name"] for p in items["A"]["phases"]], ["extract", "convert", "build", "publish"])
+        self.assertEqual(items["C"]["status"], "error")
+        self.assertEqual(items["C"]["error"]["code"], "TSV-002")
+        self.assertEqual(items["C"]["error"]["phase"], "extract")
+        self.assertTrue(items["C"]["phases"][-1]["failed"])
+        self.assertIn("ExtractError", items["C"]["error"]["traceback"])
+        self.assertTrue(any("実行を開始します" in e["msg"] for e in rec["events"]))
+        self.assertNotIn("pass", json.dumps(rec["settings"]))     # パスワード（の項目）は控えない
+        lr = json.loads((self.paths.runtime / "last_run.json").read_text(encoding="utf-8"))
+        self.assertEqual(lr["run_id"], run_id)
+        from app.store.reader import read_meta
+        self.assertEqual(read_meta(self.share / "A.sqlite3")["run_id"], run_id)   # 配布物から実行を辿れる
+
+    def test_unexpected_error_is_recorded_and_next_rne_continues(self):
+        orig = app_main.build_database
+        calls = {"n": 0}
+
+        def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise KeyError("想定外")
+            return orig(*a, **k)
+
+        with mock.patch.object(app_main, "build_database", flaky):
+            rc = run_job(self.s, self.paths, ConsoleReporter())
+        self.assertEqual(rc, 1)
+        rec = runlog.load_run(self.runs()[0]["run_id"], self.logdir, self.paths.logs)
+        items = {i["output"]: i for i in rec["items"]}
+        self.assertEqual(items["A"]["error"]["code"], "DB-001")    # 生成の段階で落ちた
+        self.assertEqual(items["A"]["error"]["phase"], "build")
+        self.assertEqual(items["B"]["status"], "ok")               # 次の RNE は続ける
+        self.assertTrue(any(e.get("exc") for e in rec["events"]))  # トレースバックがログ行にも残る
+
+    def test_record_falls_back_to_local(self):
+        self.logdir.write_text("フォルダではない", encoding="utf-8")
+        run_job(self.s, self.paths, ConsoleReporter())
+        res = runlog.list_runs(self.logdir, self.paths.logs)
+        self.assertEqual(len(res["runs"]), 1)
+        self.assertTrue(list((self.paths.logs / "runs").glob("*/*.json")))
+
+    def test_cancel_is_coded(self):
+        ev = threading.Event()
+        orig = app_main.build_database
+
+        def cancel_then_fail(*a, **k):
+            ev.set()
+            raise ExtractError("子プロセスを止めたため失敗")
+
+        with mock.patch.object(app_main, "build_database", cancel_then_fail):
+            run_job(self.s, self.paths, ConsoleReporter(), cancel=ev)
+        rec = runlog.load_run(self.runs()[0]["run_id"], self.logdir, self.paths.logs)
+        self.assertEqual(rec["result"], "cancelled")
+        self.assertEqual(rec["items"][0]["error"]["code"], "CAN-001")
+
+    def test_prune(self):
+        run_job(self.s, self.paths, ConsoleReporter())
+        self.assertEqual(len(self.runs()), 1)
+        n = runlog.prune_runs(self.logdir, datetime.now() + timedelta(days=1), logsetup.host_name())
+        self.assertEqual(n, 1)
+        self.assertEqual(self.runs(), [])
+
+
+class DiagnoseTest(unittest.TestCase):
+    def dde_events(self, *lines):
+        return [{"t": i, "lv": "INFO", "src": "app.extract.symnavi", "msg": f"  [symnavi_dde] {l}"} for i, l in enumerate(lines)]
+
+    def test_symnavi_facts(self):
+        facts = diagnose.symnavi_facts(self.dde_events(
+            "connect wait sec=1", "connect ok channel=1 sec=3", "cmd open ok", "cmd save ok",
+            "wait sec=120 limit=120 file=-1 own_books=0 other_books=0", "output missing after 121s: C:\\w\\A.xls"))
+        text = "\n".join(facts)
+        self.assertIn("接続: できた（3 秒）", text)
+        self.assertIn("最後の確認は 120 秒（上限 120 秒）", text)
+        self.assertIn("保存ファイル 無し", text)
+        self.assertIn("受け取り: できなかった", text)
+
+    def test_classify(self):
+        from app.locking import LockHeld
+        from app.store.publisher import PublishError
+        self.assertEqual(diagnose.classify(ExtractError("x", "SYM-004"), "extract"), "SYM-004")
+        self.assertEqual(diagnose.classify(LockHeld("別の PC が配布中です"), "publish"), "LCK-002")
+        self.assertEqual(diagnose.classify(PublishError("保存先フォルダに到達できません"), "publish"), "PUB-001")
+        self.assertEqual(diagnose.classify(PermissionError("x"), "publish"), "PUB-002")
+        self.assertEqual(diagnose.classify(KeyError("x"), "build"), "DB-001")
+        self.assertEqual(diagnose.classify(KeyError("x"), ""), "UNK-000")
+        for code in ("SYM-001", "SYM-002", "SYM-003", "SYM-004", "SYM-005", "XLS-001", "RNE-001", "TSV-002", "ENV-002"):
+            self.assertIn(code, diagnose.CATALOG)
+
+    def rec(self, run_id, started, status, code=None, dde=120, rne_mod="2026-09-01T08:00:00", excel=0):
+        it = {"output": "SIKALOT", "status": status, "t": 0.5, "rne_path": "C:\\RNE\\SIKALOT.RNE",
+              "rne_file": {"exists": True, "size": 1000, "modified": rne_mod},
+              "phases": [{"name": "extract", "t": 0.5, "seconds": 20.0 if status == "ok" else 125.0,
+                          "last_text": "x", "failed": status != "ok"}]}
+        if code:
+            it["error"] = {"code": code, "phase": "extract", "message": "届きません", "chain": [], "traceback": ""}
+        return {"run_id": run_id, "started": started, "finished": started, "host": "PC1", "user": "u", "version": "0.2.0",
+                "result": "ok" if status == "ok" else "error", "rc": 0 if status == "ok" else 1,
+                "settings": {"symnavi.dde_timeout_sec": dde, "rne_list": [{"output": "SIKALOT", "rne": "SIKALOT.RNE", "enabled": True}]},
+                "environment": {"processes_before": {"EXCEL.EXE": excel}}, "items": [it],
+                "events": self.dde_events("connect ok channel=1 sec=2", "wait sec=120 limit=120 file=-1 own_books=0 other_books=1")}
+
+    def test_analyze_changes_and_recurrence(self):
+        ok = self.rec("20260930-080000-PC1", "2026-09-30T08:00:00", "ok", dde=300)
+        f1 = self.rec("20260930-120000-PC1", "2026-09-30T12:00:00", "error", "SYM-004")
+        now = self.rec("20261001-080000-PC1", "2026-10-01T08:00:00", "error", "SYM-004",
+                       rne_mod="2026-09-30T18:00:00", excel=2)
+        recs = {r["run_id"]: r for r in (ok, f1, now)}
+        history = [runlog.summary(r) for r in (now, f1, ok)]
+        a = diagnose.analyze(now, history, recs.get)["items"][0]
+        self.assertEqual(a["code"], "SYM-004")
+        self.assertEqual(a["last_ok"]["run_id"], ok["run_id"])
+        changes = "\n".join(a["changes"])
+        self.assertIn("symnavi.dde_timeout_sec: 300 → 120", changes)
+        self.assertIn("RNE ファイルが更新されていた", changes)
+        self.assertIn("EXCEL.EXE の数: 0 → 2", changes)
+        self.assertIn("抽出（SymNavi） の所要: 前回成功時 20 秒 → 今回 125 秒", changes)
+        self.assertEqual(a["recurrence"]["count"], 2)
+        self.assertIn("実行前から EXCEL.EXE が 2 個動いていた", "\n".join(a["facts"]))
+        sheet = diagnose.sheet_text(now, {"items": [a]})
+        for key in ("【なぜなぜ分析】", "■ 現象: SIKALOT", "▼ 事実", "▼ 前回成功", "▼ 原因の候補", "なぜ5:", "対策（再発防止）"):
+            self.assertIn(key, sheet)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -64,6 +64,7 @@ class JobState:
         self.result = ""
         self.result_ok: Optional[bool] = None
         self.started_by = ""
+        self.run_id = ""
 
     def try_start(self, started_by: str) -> Optional[int]:
         """実行中でなければ新しい実行を始めて番号を返す。実行中なら None。"""
@@ -118,6 +119,7 @@ class JobState:
                 "result": self.result,
                 "result_ok": self.result_ok,
                 "started_by": self.started_by,
+                "run_id": self.run_id,
             }
 
 
