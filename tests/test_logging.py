@@ -221,6 +221,8 @@ class RunRecordTest(unittest.TestCase):
         rec = runlog.load_run(self.runs()[0]["run_id"], self.logdir, self.paths.logs)
         self.assertEqual(rec["result"], "cancelled")
         self.assertEqual(rec["items"][0]["error"]["code"], "CAN-001")
+        self.assertTrue(rec["items"][0]["error"]["message"].startswith("利用者が中断しました"))
+        self.assertIn("子プロセスを止めた", rec["items"][0]["error"]["detail"])
 
     def test_prune(self):
         run_job(self.s, self.paths, ConsoleReporter())
@@ -243,6 +245,38 @@ class DiagnoseTest(unittest.TestCase):
         self.assertIn("最後の確認は 120 秒（上限 120 秒）", text)
         self.assertIn("保存ファイル 無し", text)
         self.assertIn("受け取り: できなかった", text)
+
+    def test_instant_save_is_flagged(self):
+        ev = [{"t": 3.9, "lv": "INFO", "src": "x", "msg": "  [symnavi_dde] connect ok channel=1 sec=1"},
+              {"t": 3.9, "lv": "INFO", "src": "x", "msg": "  [symnavi_dde] cmd open ok"},
+              {"t": 3.9, "lv": "INFO", "src": "x", "msg": "  [symnavi_dde] cmd save ok"},
+              {"t": 54.5, "lv": "INFO", "src": "x", "msg": "  [symnavi_dde] wait sec=50 limit=120 file=-1 own_books=0 other_books=0"},
+              {"t": 5.0, "lv": "INFO", "src": "x", "msg": "SymNavi の画面が出ました: 画面「Navigator クライアント」(SymNavi.exe pid=1 class=X、最小化)"}]
+        text = "\n".join(diagnose.symnavi_facts(ev))
+        self.assertIn("接続から 0 秒で返った", text)
+        self.assertIn("Navigator クライアント", text)
+
+    def test_cancel_during_extract_shows_wait_candidates(self):
+        causes = [c["cause"] for c in diagnose._candidates("CAN-001", "extract")]
+        self.assertTrue(any("受け流され" in c for c in causes))
+
+    def test_symnavi_command_log_hides_id_and_password(self):
+        from app.config import CscriptConfig, SymNaviConfig
+        from app.extract.symnavi import SymNaviExtractor, VbsRunner
+        x = SymNaviExtractor(SymNaviConfig(), {"id": "user-abc", "pass": "pw-xyz"}, VbsRunner(CscriptConfig()))
+        shown = x._shown_command()
+        self.assertNotIn("user-abc", shown)
+        self.assertNotIn("pw-xyz", shown)
+        self.assertIn("user-abc", x._command_line())
+
+    def test_window_watch_is_safe_off_windows(self):
+        from app.extract import winwatch
+        if winwatch.available():
+            self.skipTest("Windows では実際の画面を読む")
+        w = winwatch.WindowWatcher("C:/NAVICL/bin/SymNavi.exe")
+        self.assertEqual(w.poll(), [])
+        self.assertFalse(w.wait_symnavi(0.2))
+        w.start().stop()
 
     def test_classify(self):
         from app.locking import LockHeld

@@ -253,9 +253,10 @@ def _run_job_body(s: Settings, paths: AppPaths, reporter: Reporter, only, mode_o
             else:
                 log.error("%s 失敗 [%s / %s]: %s", entry.output, info["code"], phase_label(info["phase"]), e,
                           exc_info=True)
-            results.append({"output": entry.output, "status": "error", "error": str(e), "code": info["code"]})
-            errors.append(f"{entry.output}: {e}")
-            reporter.item(entry.output, "error", f"[{info['code']}] {str(e)[:120]} ({time.time() - t_start:.0f} 秒)")
+            msg = info["message"] if was_cancel else str(e)
+            results.append({"output": entry.output, "status": "error", "error": msg, "code": info["code"]})
+            errors.append(f"{entry.output}: {msg}")
+            reporter.item(entry.output, "error", f"[{info['code']}] {msg[:120]} ({time.time() - t_start:.0f} 秒)")
             if was_cancel:
                 state["cancelled"] = True
         reporter.step(i, len(targets), f"{entry.output} 完了")

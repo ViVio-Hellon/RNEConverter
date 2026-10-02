@@ -113,6 +113,13 @@ def environment(work_dir: Path, s: Any) -> Dict[str, Any]:
     procs = count_processes(names)
     if procs is not None:
         env["processes_before"] = procs
+    try:
+        from .extract.winwatch import excel_with_window
+        vis = excel_with_window()
+        if vis is not None:
+            env["excel_with_window_before"] = vis
+    except Exception:  # noqa: BLE001
+        pass
     return env
 
 
@@ -185,7 +192,9 @@ class RunRecorder(logging.Handler):
                  self.rec["user"], __version__, self.rec["trigger"] or "-")
         pb = self.rec["environment"].get("processes_before")
         if pb:
-            log.info("実行前のプロセス数: %s", ", ".join(f"{k}={v}" for k, v in pb.items()))
+            vis = self.rec["environment"].get("excel_with_window_before")
+            log.info("実行前のプロセス数: %s%s", ", ".join(f"{k}={v}" for k, v in pb.items()),
+                     "" if vis is None else f"（うち画面のある Excel={vis}）")
         return self
 
     def finish(self, rc: int, errors: List[str], cancelled: bool, s: Any = None) -> Dict[str, Any]:
@@ -195,6 +204,10 @@ class RunRecorder(logging.Handler):
             after = count_processes(names) if names else None
             if after is not None:
                 self.rec["environment"]["processes_after"] = after
+                from .extract.winwatch import excel_with_window
+                vis = excel_with_window()
+                if vis is not None:
+                    self.rec["environment"]["excel_with_window_after"] = vis
                 log.info("実行後のプロセス数: %s", ", ".join(f"{k}={v}" for k, v in after.items()))
         except Exception:  # noqa: BLE001
             pass
@@ -278,7 +291,11 @@ class RunRecorder(logging.Handler):
         it = self.items.get(output)
         info = error_info(exc, (it or {}).get("phase") or "prepare")
         if cancelled:
-            info["code"] = "CAN-001"   # 中断で子プロセスを止めたための失敗
+            # 中断で子プロセスを止めたための失敗。元のメッセージ（止めた結果のエラー）は detail に残す
+            from .diagnose import phase_label
+            info["code"] = "CAN-001"
+            info["detail"] = info["message"]
+            info["message"] = f"利用者が中断しました（{phase_label(info['phase'])}の途中）"
         if it is not None:
             self._close_phase(it, failed=True)
             it["status"] = "error"

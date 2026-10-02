@@ -78,7 +78,9 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         C("RNE が保存中・更新中だった", "RNE の更新日時が実行時刻の直前でないか"),
     ]},
     "SYM-004": {"title": "SymNavi の結果が届かない（時間切れ）", "candidates": [
-        C("SymNavi に確認画面・エラー画面が出て止まっていた", "次に実行する時、待っている間にタスクバーの SymNavi を開いて見る"),
+        C("SymNavi に確認画面・エラー画面が出て止まっていた", "記録の事実「SymNavi の小窓」。無ければ次に実行する時、待っている間にタスクバーの SymNavi を開いて見る"),
+        C("SymNavi の起動・ログインが終わる前に命令を送り、受け流された", "事実に「保存の指示が 0 秒で返った」があるか（旧 VBA では保存に 15〜30 秒かかっていた）。SymNavi の画面が出るまでの秒数"),
+        C("前のツールの Excel（見えない Excel）が残っていて、結果がそちらへ行った・邪魔をした", "実行前の EXCEL.EXE の数。タスクマネージャーで EXCEL.EXE をすべて終了してから試す"),
         C("問い合わせに時間がかかった（データ量の増加・サーバーの混雑）", "前回成功時の「抽出」の秒数と比べる。上限（保存完了待ち秒数）に近かったか"),
         C("結果が想定外の場所に出た（開いている Excel・別名のブック）", "記録の wait 行: file（ファイルの大きさ）/ own_books / other_books が 0 のままか"),
         C("作業フォルダに保存できなかった（権限・空き容量）", "記録の環境「作業フォルダの空き」。%LOCALAPPDATA%\\RNEConverter\\work に書けるか"),
@@ -144,6 +146,14 @@ CATALOG: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _candidates(code: str, phase: Optional[str]) -> List[Dict[str, str]]:
+    cands = list((CATALOG.get(code) or CATALOG["UNK-000"])["candidates"])
+    if code == "CAN-001" and phase == "extract":
+        # 待ちきれずに止めた場合も、止まっていた理由は「結果が届かない」と同じ候補で調べる
+        cands += CATALOG["SYM-004"]["candidates"]
+    return cands
+
+
 def title_of(code: str) -> str:
     return (CATALOG.get(code) or CATALOG["UNK-000"])["title"]
 
@@ -207,11 +217,25 @@ def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
             facts.append(f"結果の受け取り: できた（{_kv(l).get('via', '?').rstrip(':')}）")
         if l.startswith("output missing"):
             facts.append("結果の受け取り: できなかった（ファイルもブックも無し）")
+    # 保存の指示がすぐ返ったか（旧 VBA では保存に 15〜30 秒かかっていた = 問い合わせが動いていない疑い）
+    t_open = next((e["t"] for e in events if "[symnavi_dde] cmd open ok" in e.get("msg", "")), None)
+    t_save = next((e["t"] for e in events if "[symnavi_dde] cmd save" in e.get("msg", "")), None)
+    t_conn = next((e["t"] for e in events if "[symnavi_dde] connect ok" in e.get("msg", "")), None)
+    if t_save is not None and t_conn is not None and t_save - t_conn < 2 and not any(l.startswith("output ok") for l in dde):
+        facts.append(f"開く・保存の指示が接続から {t_save - t_conn:.0f} 秒で返った（旧 VBA では保存に 15〜30 秒）。"
+                     "SymNavi が命令を受け流し、問い合わせが動いていない疑い")
+    elif t_open is not None and t_save is not None:
+        facts.append(f"保存の指示が返るまで {t_save - t_open:.0f} 秒")
+    shown = [e["msg"] for e in events if "の画面が出ました" in e.get("msg", "") or "の画面が変わりました" in e.get("msg", "")]
+    for m in shown[:12]:
+        facts.append(m)
+    if any("SymNavi の画面が" in m and "出ませんでした" in m for m in (e.get("msg", "") for e in events)):
+        facts.append("SymNavi の画面が出ないまま命令を送った")
     for e in events:
         m = e.get("msg", "")
         if "[xls_to_tsv]" in m and ("error" in m.lower() or "失敗" in m):
             facts.append(f"xls の読込: {m.split('] ', 1)[-1]}")
-        if m.startswith("失敗したため一時 xls を残します"):
+        if m.startswith("失敗したため一時 xls を残します") or m.startswith("残っていたツールの Excel を終了させました"):
             facts.append(m)
     return facts
 
@@ -241,6 +265,13 @@ def item_facts(rec: Dict[str, Any], item: Dict[str, Any]) -> List[str]:
         before = pb.get(name, 0)
         if n > before:
             facts.append(f"実行後に {name} が {n - before} 個増えて残っていた（実行前 {before} → 実行後 {n}）")
+    for when, key_p, key_v in (("実行前", "processes_before", "excel_with_window_before"),
+                               ("実行後", "processes_after", "excel_with_window_after")):
+        n_x = (env.get(key_p) or {}).get("EXCEL.EXE")
+        vis = env.get(key_v)
+        if n_x is not None and vis is not None and n_x > vis:
+            facts.append(f"{when}: 画面の無い（見えない）Excel が {n_x - vis} 個あった（EXCEL.EXE {n_x} 個、画面のある Excel {vis} 個）。"
+                         "以前のツールの Excel が残っている可能性")
     if env.get("work_free_mb") is not None and env["work_free_mb"] < 1024:
         facts.append(f"作業フォルダの空きが少ない: {env['work_free_mb']:,} MB")
     return facts
@@ -331,7 +362,7 @@ def analyze(rec: Dict[str, Any], history: List[Dict[str, Any]],
             "message": e.get("message") or ("利用者が中断しました" if it.get("status") == "cancelled" else ""),
             "chain": e.get("chain", []), "traceback": e.get("traceback", ""),
             "facts": item_facts(rec, it),
-            "candidates": (CATALOG.get(code) or CATALOG["UNK-000"])["candidates"],
+            "candidates": _candidates(code, e.get("phase") or it.get("phase")),
             "last_ok": ({"run_id": prev.get("run_id"), "started": prev.get("started"), "host": prev.get("host")}
                         if prev else None),
             "changes": changes_since(rec, it, prev_rec) if prev_rec else [],

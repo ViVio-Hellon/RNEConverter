@@ -35,6 +35,11 @@ If fso.FileExists(xlsPath) Then fso.DeleteFile xlsPath, True
 Dim xl: Set xl = CreateObject("Excel.Application")
 xl.Visible = False
 xl.DisplayAlerts = False
+' Tell Python which Excel is ours, so it can be closed even if this script is stopped
+On Error Resume Next
+WScript.Echo "excel hwnd=" & xl.Hwnd
+Err.Clear
+On Error GoTo 0
 
 ' --- connect (SymNavi may still be starting / logging in) ---
 Dim ch, tStart, connected

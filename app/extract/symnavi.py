@@ -21,16 +21,19 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from ..config import CscriptConfig, SymNaviConfig
+from . import winwatch
 
 log = logging.getLogger(__name__)
 
 VBS_DIR = Path(__file__).resolve().parent / "vbs"
 
 # この秒数を過ぎても SymNavi の結果が届かなければ、画面で確認を促す（旧 VBA では 15〜30 秒ほど）
-SLOW_HINT_SEC = 60
+SLOW_HINT_SEC = 35
 
 # 実行中の子プロセス（SymNavi / cscript）。窓を閉じられた・中断されたときに必ず終了させる
 _children: "set[subprocess.Popen]" = set()
+# symnavi_dde.vbs が作った（見えない）Excel の PID。cscript を止めても Excel は残るので、PID で終了させる
+_owned_pids: "set[int]" = set()
 
 
 def _register(proc: subprocess.Popen) -> subprocess.Popen:
@@ -45,6 +48,10 @@ def _unregister(proc: subprocess.Popen) -> None:
 def kill_children() -> int:
     """残っている子プロセスをすべて終了させる。戻り値は終了させた数。"""
     n = 0
+    for pid in list(_owned_pids):
+        if _kill_pid(pid):
+            n += 1
+        _owned_pids.discard(pid)
     for proc in list(_children):
         if proc.poll() is None:
             try:
@@ -55,6 +62,19 @@ def kill_children() -> int:
                 pass
         _children.discard(proc)
     return n
+
+
+def _kill_pid(pid: int) -> bool:
+    """PID のプロセスを終了させる（Windows のみ）。終了させたら True。"""
+    if sys.platform != "win32" or pid <= 0:
+        return False
+    from ..locking import pid_alive
+    if not pid_alive(pid):
+        return False
+    r = subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    log.warning("残っていたツールの Excel を終了させました (pid=%d rc=%d)", pid, r.returncode)
+    return r.returncode == 0
 
 
 import atexit  # noqa: E402
@@ -171,11 +191,15 @@ class SymNaviExtractor(Extractor):
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
         return f'"{self.cfg.exe}" {self.cfg.args}"{self.cred["id"]}","{self.cred["pass"]}","{self.cfg.server}"'
 
+    def _shown_command(self) -> str:
+        """ログ用。ID とパスワードは残さない。"""
+        return f'"{self.cfg.exe}" {self.cfg.args}"<ID>","****","{self.cfg.server}"'
+
     def _start(self) -> subprocess.Popen:
         if not Path(self.cfg.exe).exists():
             raise ExtractError(f"SymNavi が見つかりません: {self.cfg.exe}", "SYM-001")
         cmd = self._command_line()
-        log.info("SymNavi 起動: %s", cmd.replace(self.cred["pass"], "****"))
+        log.info("SymNavi 起動: %s", self._shown_command())
         si = None
         if sys.platform == "win32":
             si = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
@@ -202,6 +226,44 @@ class SymNaviExtractor(Extractor):
             subprocess.run(["taskkill", "/F", "/IM", self.cfg.process_name], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
+    # 画面が出るまでの待ちの上限。出ない作りの SymNavi だった場合に毎回長く待たないよう短めにし、
+    # 一度「出なかった」ら以降の RNE では待たない
+    WINDOW_WAIT_MAX_SEC = 15
+
+    def _wait_window(self, proc: subprocess.Popen, watcher: "winwatch.WindowWatcher", report) -> None:
+        """SymNavi の画面が出る（起動・ログインが進む）まで命令を待つ。旧 VBA より早く命令を送って
+        受け流されるのを避けるため。Windows 以外・画面が出ない作りなら 1 秒だけ待つ。"""
+        if not winwatch.available() or getattr(self, "_no_window", False):
+            time.sleep(1.0)
+            return
+        limit = min(self.cfg.startup_wait_sec, self.WINDOW_WAIT_MAX_SEC)
+        t0 = time.time()
+        found = watcher.wait_symnavi(
+            limit, cancel=lambda: proc.poll() is not None,
+            tick=lambda s: report(0.02 + 0.03 * min(1.0, s / max(1, limit)),
+                                  f"SymNavi の画面が出るのを待っています（{int(s)} 秒 / {limit} 秒）"))
+        if found:
+            log.info("SymNavi の画面が出ました（%.1f 秒）。2 秒おいてから命令を送ります", time.time() - t0)
+            time.sleep(2.0)
+        elif proc.poll() is not None:
+            log.warning("SymNavi が %.1f 秒で終了しました（rc=%s）。このまま接続を試みます", time.time() - t0, proc.returncode)
+        else:
+            self._no_window = True
+            log.warning("SymNavi の画面が %d 秒出ませんでした。このまま命令を送ります（以降の RNE では待ちません）", limit)
+
+    @staticmethod
+    def _close_excel(pid: int) -> None:
+        """ツールが作った Excel が残っていれば終了させる（cscript を止めると Excel だけ残るため）。"""
+        if not pid:
+            return
+        from ..locking import pid_alive
+        for _ in range(30):     # VBScript が自分で閉じるのを最大 3 秒待つ
+            if not pid_alive(pid):
+                break
+            time.sleep(0.1)
+        _kill_pid(pid)
+        _owned_pids.discard(pid)
+
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
         if not rne_path.exists():
@@ -219,17 +281,36 @@ class SymNaviExtractor(Extractor):
                 pass
         proc = None
         ok = False
+        dialog = {"text": ""}
+        excel = {"pid": 0}
+
+        def on_dialog(w: Dict[str, object]) -> None:
+            # SymNavi / Excel が小窓（確認・エラー・入力）を出した。止まっている原因の筆頭なので画面にも出す
+            dialog["text"] = (f"{'SymNavi' if watcher.is_symnavi(w) else 'Excel'} に小窓「{w.get('title') or '題名なし'}」が"
+                              "出ています。タスクバーから開いて内容を確認してください")
+            report(None, dialog["text"])
+
+        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=on_dialog)
         try:
             report(0.02, "SymNavi を起動しています")
+            if winwatch.available():
+                watcher.poll()   # 起動前の Excel の画面も記録しておく（残った Excel・開いているブック）
             proc = self._start()
-            time.sleep(1.0)
+            self._wait_window(proc, watcher, report)
+            watcher.start()
 
             seen: Dict[str, str] = {}
 
             def dde_line(line: str) -> None:
                 # symnavi_dde.vbs の出力を、画面に出す日本語と % に写す
                 kv = _kv(line)
-                if line.startswith("connect wait"):
+                if line.startswith("excel hwnd="):
+                    pid = winwatch.pid_of_hwnd(int(kv.get("hwnd", "0") or 0))
+                    if pid:
+                        excel["pid"] = pid
+                        _owned_pids.add(pid)
+                        log.info("ツールが使う Excel: pid=%d（終わったら必ず閉じる）", pid)
+                elif line.startswith("connect wait"):
                     report(0.05, f"SymNavi のログインを待っています（{kv.get('sec', '?')} 秒）")
                 elif line.startswith("connect ok"):
                     report(0.12, "SymNavi に接続しました")
@@ -244,6 +325,8 @@ class SymNaviExtractor(Extractor):
                     if sec >= SLOW_HINT_SEC:
                         # 旧 VBA では SIKALOT でも 15〜30 秒ほど。倍を超えたら、止まっている可能性を知らせる
                         text += "。通常より時間がかかっています。タスクバーの SymNavi に確認画面が出ていないか見てください"
+                    if dialog["text"]:
+                        text += "。" + dialog["text"]
                     report(0.22 + 0.30 * min(1.0, sec / limit), text)
                 elif line.startswith("found workbook"):
                     report(0.55, "SymNavi の結果を Excel から受け取りました")
@@ -293,7 +376,9 @@ class SymNaviExtractor(Extractor):
             ok = True
             return tsv
         finally:
+            watcher.stop()
             self._stop(proc)
+            self._close_excel(excel["pid"])
             if ok and xls.exists():
                 xls.unlink()
             elif xls.exists():
