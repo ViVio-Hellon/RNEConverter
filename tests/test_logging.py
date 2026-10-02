@@ -290,6 +290,20 @@ class DiagnoseTest(unittest.TestCase):
         self.assertNotIn("pw-xyz", shown)
         self.assertIn("user-abc", x._command_line())
 
+    def test_start_screen_is_dismissed_once(self):
+        from app.extract import winwatch
+        exe = os.path.abspath("NAVICL/bin/SymNavi.exe")
+        w = winwatch.WindowWatcher(exe)
+        start = {"hwnd": 10, "class": "#32770", "title": "Navigator クライアント", "pid": 5,
+                 "exe": exe, "texts": ["新規", "開く", "キャンセル", "次回の起動時にもこの画面を表示"]}
+        notice = dict(start, hwnd=11, texts=["概要", "閉じる", "次を受信"])     # 広報メッセージは押さない
+        w.current = [notice, start]
+        clicked = []
+        with mock.patch.object(winwatch, "click_button", lambda h, label: clicked.append((h, label)) or True):
+            self.assertTrue(w.dismiss_start_screen())
+            self.assertFalse(w.dismiss_start_screen())      # 同じ画面は 1 回だけ
+        self.assertEqual(clicked, [(10, "キャンセル")])
+
     def test_window_watch_is_safe_off_windows(self):
         from app.extract import winwatch
         if winwatch.available():

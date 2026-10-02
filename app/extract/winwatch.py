@@ -51,6 +51,8 @@ def _apis():  # type: ignore[no-untyped-def]
         user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
                                                wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
         user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
         _API.update(user32=user32, k32=k32)
     return _API["user32"], _API["k32"]
 
@@ -203,6 +205,63 @@ def child_texts(hwnd: int, limit: int = 12) -> List[str]:
     return found
 
 
+def _children(hwnd: int) -> List[Dict[str, object]]:
+    """小窓の部品（ラベル・ボタン）の hwnd・クラス・文字。"""
+    if not available() or not hwnd:
+        return []
+    import ctypes
+    from ctypes import wintypes
+    user32, _k = _apis()
+    found: List[Dict[str, object]] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(h, _lp):  # type: ignore[no-untyped-def]
+        try:
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(h, cls, 64)
+            if cls.value.lower() in _TEXT_CLASSES:
+                buf = ctypes.create_unicode_buffer(256)
+                res = ctypes.c_size_t(0)
+                if user32.SendMessageTimeoutW(h, 0x000D, 256, ctypes.cast(buf, ctypes.c_void_p), 0x0002, 200,
+                                              ctypes.byref(res)):
+                    found.append({"hwnd": int(h or 0), "class": cls.value,
+                                  "text": " ".join(buf.value.replace("&", "").split())})
+        except Exception:  # noqa: BLE001
+            pass
+        return len(found) < 40
+
+    try:
+        user32.EnumChildWindows(wintypes.HWND(hwnd), cb, 0)
+    except Exception:  # noqa: BLE001
+        pass
+    return found
+
+
+def click_button(dialog_hwnd: int, label_prefix: str) -> bool:
+    """小窓の中の、文字が label_prefix で始まるボタンを押す（BM_CLICK）。押したら True。"""
+    if not available():
+        return False
+    user32, _k = _apis()
+    for c in _children(dialog_hwnd):
+        if str(c["class"]).lower() == "button" and str(c["text"]).startswith(label_prefix):
+            return bool(user32.PostMessageW(int(c["hwnd"]), 0x00F5, 0, 0))   # BM_CLICK
+    return False
+
+
+def post_close(pid: int) -> int:
+    """その PID の見えているトップレベル画面に「閉じる」（WM_CLOSE）を送る。送った数を返す。
+    旧 VBA が Word の Tasks で SymNavi を閉じていたのと同じ「普通の閉じ方」。"""
+    if not available() or not pid:
+        return 0
+    user32, _k = _apis()
+    n = 0
+    for w in list_windows():
+        if int(w["pid"]) == pid:
+            if user32.PostMessageW(int(w["hwnd"]), 0x0010, 0, 0):   # WM_CLOSE
+                n += 1
+    return n
+
+
 def describe(w: Dict[str, object], mask: Optional[List[str]] = None) -> str:
     kind = "小窓" if w.get("class") == DIALOG_CLASS else "画面"
     state = "、最小化" if w.get("iconic") else ""
@@ -230,7 +289,28 @@ class WindowWatcher:
         self._stop = threading.Event()
         self._th: Optional[threading.Thread] = None
         self._seen: Dict[int, str] = {}
+        self.current: List[Dict[str, object]] = []
         self.symnavi_seen = False
+        self._dismissed: set = set()
+        self._lock = threading.Lock()
+
+    # SymNavi の「起動画面」（新規 / 開く / キャンセル と「次回の起動時にもこの画面を表示」）。
+    # 出ている間は DDE の命令を NOTPROCESSED で断るので、キャンセル（メイン画面へ進む）を押す。
+    # キャンセルは「何もせずメイン画面に移る」ボタンで、データにも設定にも影響しない（ヘルプ「起動画面」）。
+    START_SCREEN_MARK = "次回の起動時にもこの画面を表示"
+
+    def dismiss_start_screen(self) -> bool:
+        """SymNavi の起動画面が出ていればキャンセルを押す。押したら True（同じ画面には 1 度だけ）。"""
+        for w in list(self.current):
+            hwnd = int(w["hwnd"])
+            if (self.is_symnavi(w) and w.get("class") == DIALOG_CLASS and hwnd not in self._dismissed
+                    and any(self.START_SCREEN_MARK in str(t) for t in (w.get("texts") or []))):   # type: ignore[union-attr]
+                self._dismissed.add(hwnd)
+                if click_button(hwnd, "キャンセル"):
+                    log.warning("SymNavi の起動画面が出ていたため「キャンセル」を押しました（命令を受け付けない原因のため）。"
+                                "SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります")
+                    return True
+        return False
 
     def is_symnavi(self, w: Dict[str, object]) -> bool:
         exe = os.path.normcase(str(w.get("exe") or ""))
@@ -248,7 +328,11 @@ class WindowWatcher:
         return out
 
     def poll(self) -> List[Dict[str, object]]:
-        """1 回見る。変化をログに書き、今の対象画面を返す。"""
+        """1 回見る。変化をログに書き、今の対象画面を返す（見張りスレッドと処理側の両方から呼ばれる）。"""
+        with self._lock:
+            return self._poll()
+
+    def _poll(self) -> List[Dict[str, object]]:
         now = self.snapshot()
         cur = {int(w["hwnd"]): describe(w, self.mask) for w in now}
         for hwnd, text in cur.items():
@@ -264,6 +348,7 @@ class WindowWatcher:
         for hwnd in set(self._seen) - set(cur):
             log.info("画面が閉じました: %s", self._seen[hwnd])
         self._seen = cur
+        self.current = now
         if any(self.is_symnavi(w) for w in now):
             self.symnavi_seen = True
         return now

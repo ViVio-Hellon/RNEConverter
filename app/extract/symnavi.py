@@ -56,6 +56,15 @@ def kill_children() -> int:
     for proc in list(_children):
         if proc.poll() is None:
             try:
+                # まず普通に閉じる（SymNavi はサーバからログオフできる）。応答が無ければ強制終了
+                if winwatch.post_close(proc.pid):
+                    try:
+                        proc.wait(timeout=5)
+                        n += 1
+                        _children.discard(proc)
+                        continue
+                    except subprocess.TimeoutExpired:
+                        pass
                 proc.kill()
                 proc.wait(timeout=5)
                 n += 1
@@ -211,22 +220,31 @@ class SymNaviExtractor(Extractor):
             si.wShowWindow = 2
         return _register(subprocess.Popen(cmd, startupinfo=si))
 
+    # 普通に閉じるのを待つ秒数。強制終了すると Navigator サーバ側に接続が残り、
+    # しばらく（ヘルプでは約 1 分）次のログインができないことがある
+    GRACEFUL_CLOSE_SEC = 10
+
     def _stop(self, proc: Optional[subprocess.Popen]) -> None:
         if proc is None:
             return
         if proc.poll() is None:
-            proc.terminate()
+            sent = winwatch.post_close(proc.pid)
+            how = "普通に閉じました"
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=self.GRACEFUL_CLOSE_SEC if sent else 0.1)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+                how = f"閉じる指示に {self.GRACEFUL_CLOSE_SEC} 秒応答がないため強制終了しました" if sent else "強制終了しました"
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            log.info("SymNavi: %s", how)
         _unregister(proc)
         log.info("SymNavi 終了 rc=%s", proc.returncode)
-        # SymNavi が別プロセス（Navigator クライアント）を残す場合に備えて名前でも終了する
-        if sys.platform == "win32" and self.cfg.process_name:
-            subprocess.run(["taskkill", "/F", "/IM", self.cfg.process_name], capture_output=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # 名前（SymNavi.exe）での一括強制終了はしない。利用者が自分で開いている SymNavi まで落とし、
+        # サーバ側に接続を残すため。残っている数は実行記録（実行後のプロセス数）で分かる
 
     # 画面が出るまでの待ちの上限。出ない作りの SymNavi だった場合に毎回長く待たないよう短めにし、
     # 一度「出なかった」ら以降の RNE では待たない
@@ -327,7 +345,7 @@ class SymNaviExtractor(Extractor):
         return text
 
     def _dde_direct(self, rne_path: Path, xls: Path, report, dialog: Dict[str, str],
-                    proc: Optional[subprocess.Popen]) -> None:
+                    proc: Optional[subprocess.Popen], watcher: Optional["winwatch.WindowWatcher"] = None) -> None:
         """Windows の DDE（DDEML）を直接使う。Excel は使わない。命令ごとに処理されたかが分かる。"""
         def L(line: str) -> None:
             log.info("  [dde] %s", line)
@@ -359,6 +377,9 @@ class SymNaviExtractor(Extractor):
 
             # --- RNE を開く ---
             def open_retry(tries: int, waited: float, why: str) -> None:
+                if why == "NOTPROCESSED" and watcher is not None:
+                    watcher.poll()
+                    watcher.dismiss_start_screen()
                 report(0.12 + 0.05 * min(1.0, waited / max(1, self.cfg.startup_wait_sec)),
                        f"SymNavi の準備ができるのを待っています（開く命令を送り直し中 {int(waited)} 秒 / "
                        f"{self.cfg.startup_wait_sec} 秒）" + (f"。{dialog['text']}" if dialog.get("text") else ""))
@@ -472,7 +493,7 @@ class SymNaviExtractor(Extractor):
             if self.cfg.dde_client == "excel":
                 self._dde_via_excel(rne_path, xls, report, dialog, excel)
             else:
-                self._dde_direct(rne_path, xls, report, dialog, proc)
+                self._dde_direct(rne_path, xls, report, dialog, proc, watcher)
             if not xls.exists() or xls.stat().st_size == 0:
                 raise ExtractError(f"SymNavi の保存結果がありません: {xls}", "SYM-004")
             log.info("xls 取得: %s (%d bytes)", xls, xls.stat().st_size)
