@@ -17,7 +17,8 @@
     "process_name": "SymNavi.exe",
     "startup_wait_sec": 30,
     "dde_timeout_sec": 120,
-    "dde_client": "python"
+    "dde_client": "python",
+    "save_format": "TXT"
   },
   "cscript": {
     "path": "C:\\Windows\\System32\\cscript.exe",

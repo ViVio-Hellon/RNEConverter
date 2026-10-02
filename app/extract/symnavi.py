@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..config import CscriptConfig, SymNaviConfig
 from . import dde, winwatch
@@ -345,7 +345,8 @@ class SymNaviExtractor(Extractor):
         return text
 
     def _dde_direct(self, rne_path: Path, xls: Path, report, dialog: Dict[str, str],
-                    proc: Optional[subprocess.Popen], watcher: Optional["winwatch.WindowWatcher"] = None) -> None:
+                    proc: Optional[subprocess.Popen], watcher: Optional["winwatch.WindowWatcher"] = None,
+                    fmt: str = "BIFF") -> None:
         """Windows の DDE（DDEML）を直接使う。Excel は使わない。命令ごとに処理されたかが分かる。"""
         def L(line: str) -> None:
             log.info("  [dde] %s", line)
@@ -407,11 +408,12 @@ class SymNaviExtractor(Extractor):
             th = threading.Thread(target=tick, name="dde-tick", daemon=True)
             th.start()
             try:
-                ok, _res, err = dde.execute_with_retry(api, f'[Save("{xls}", "BIFF")]', limit * 1000,
+                ok, _res, err = dde.execute_with_retry(api, f'[Save("{xls}", "{fmt}")]', limit * 1000,
                                                        self.cfg.startup_wait_sec, L, "save", dead)
             finally:
                 stop.set()
                 th.join(2)
+            self._raise_if_symnavi_error(dialog, xls, fmt)
             if not ok and err != dde.EXECACKTIMEOUT:
                 raise ExtractError(f"SymNavi が保存の命令を処理しませんでした（{dde.err_name(err)}）。"
                                    "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。", "SYM-004")
@@ -430,6 +432,7 @@ class SymNaviExtractor(Extractor):
                     L(f"wait sec={sec} limit={limit} file={size}")
                     last_echo = sec
                 report(0.22 + 0.30 * min(1.0, sec / max(1, limit)), self.wait_text(sec, limit, dialog))
+                self._raise_if_symnavi_error(dialog, xls, fmt)
                 if sec > limit or dead():
                     L(f"output missing after {sec}s: {xls}")
                     raise ExtractError(
@@ -449,38 +452,77 @@ class SymNaviExtractor(Extractor):
             except Exception:  # noqa: BLE001
                 pass
 
+    @staticmethod
+    def _raise_if_symnavi_error(dialog: Dict[str, str], out: Path, fmt: str) -> None:
+        if dialog.get("error"):
+            hint = ""
+            if fmt == "BIFF":
+                hint = ("Excel 97-2003 形式（BIFF）での保存に失敗しています。設定 → 参照先 → 詳細 の"
+                        "「SymNavi の保存形式」を「タブ区切りテキスト」にしてください。")
+            raise ExtractError(f"SymNavi がエラーを表示しました:「{dialog['error']}」（保存先 {out}、形式 {fmt}）。{hint}",
+                               "SYM-006")
+
+    # エラーとみなす文言（OK だけの小窓でこれを含むもの）
+    ERROR_WORDS = ("できません", "失敗", "エラー", "ありません", "不正", "誤り")
+
+    def _on_dialog(self, w: Dict[str, object], watcher: "winwatch.WindowWatcher", dialog: Dict[str, str],
+                   report) -> None:
+        """SymNavi / Excel の小窓が出た時。
+
+        - SymNavi の起動画面 → キャンセル（watcher.dismiss_start_screen）
+        - SymNavi の「OK」だけの小窓 → 文言を記録して OK を押す。エラーの文言ならその RNE を失敗にする
+          （押さないと SymNavi は次の命令を受け付けず、画面に小窓が積み上がる）
+        - それ以外（はい / いいえ、広報メッセージ、Excel の小窓）は押さずに知らせる
+        """
+        def mask(t: str) -> str:
+            for m in watcher.mask:
+                if len(m) >= 2:
+                    t = t.replace(m, "<伏せ字>")
+            return t
+
+        labels = [str(x) for x in (w.get("labels") or [])]          # type: ignore[union-attr]
+        buttons = [str(x) for x in (w.get("buttons") or [])]        # type: ignore[union-attr]
+        if watcher.is_symnavi(w):
+            if watcher.dismiss_start_screen():
+                return
+            norm = [b.replace("Ｏ", "O").replace("Ｋ", "K").strip().upper() for b in buttons]
+            if norm and all(b == "OK" for b in norm):
+                msg = mask(" ".join(labels)) or "（文言なし）"
+                if winwatch.click_button(int(w["hwnd"]), buttons[0]):
+                    log.warning("SymNavi の小窓を記録して OK を押しました:「%s」", msg)
+                if any(k in msg for k in self.ERROR_WORDS):
+                    dialog["error"] = msg
+                    dialog["text"] = f"SymNavi のエラー:「{msg}」"
+                    report(None, dialog["text"])
+                return
+        inside = " / ".join(labels + buttons)[:200]
+        text = mask(f"{'SymNavi' if watcher.is_symnavi(w) else 'Excel'} に小窓「{w.get('title') or '題名なし'}」"
+                    + (f"（{inside}）" if inside else "") + "が出ています。タスクバーから開いて内容を確認してください")
+        dialog["text"] = text
+        report(None, text)
+
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
         if not rne_path.exists():
             raise ExtractError(f"RNE ファイルがありません: {rne_path}", "RNE-001")
         report = progress or (lambda frac, text: None)
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}_{os.getpid()}"
-        # SymNavi に渡す保存先は**短いパス**にする（旧 VBA は「xlsm と同じフォルダ\TempYYMMDD.xls」
-        # の短いパスだった。古いソフトはパスの長さに上限があることがある）。実行は 1 本ずつなので名前は固定でよい
-        xls = _short_dir(work_dir) / f"{tag[:8]}.xls"
+        # 保存形式。Excel 経由は旧 VBA と同じ BIFF。直接は既定でタブ区切りテキスト（xls も ACE も要らない）
+        fmt = "BIFF" if self.cfg.dde_client == "excel" else (self.cfg.save_format or "TXT").upper()
+        ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}.get(fmt, ".txt")
+        work_dir.mkdir(parents=True, exist_ok=True)
+        # 保存先は普通の（長い）パス。旧 VBA も普通のパスだった。実行は 1 本ずつなので名前は固定でよい
+        out = work_dir / f"{tag[:8]}{ext}"
         tsv = work_dir / f"{tag}_{stamp}.tsv"
-        for old_file in (xls,):
-            try:
-                old_file.unlink()
-            except OSError:
-                pass
+        try:
+            out.unlink()
+        except OSError:
+            pass
         proc = None
         ok = False
-        dialog = {"text": ""}
+        dialog = {"text": "", "error": ""}
         excel = {"pid": 0}
-
-        def on_dialog(w: Dict[str, object]) -> None:
-            # SymNavi / Excel が小窓（確認・エラー・入力）を出した。止まっている原因の筆頭なので画面にも出す
-            inside = " / ".join(str(t) for t in (w.get("texts") or [])[:4])   # type: ignore[union-attr]
-            text = (f"{'SymNavi' if watcher.is_symnavi(w) else 'Excel'} に小窓「{w.get('title') or '題名なし'}」"
-                    + (f"（{inside}）" if inside else "") + "が出ています。タスクバーから開いて内容を確認してください")
-            for m in watcher.mask:
-                if len(m) >= 2:
-                    text = text.replace(m, "<伏せ字>")
-            dialog["text"] = text
-            report(None, dialog["text"])
-
-        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=on_dialog,
+        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=lambda w: self._on_dialog(w, watcher, dialog, report),
                                          mask=[self.cred.get("id", ""), self.cred.get("pass", "")])
         try:
             report(0.02, "SymNavi を起動しています")
@@ -491,36 +533,78 @@ class SymNaviExtractor(Extractor):
             watcher.start()
 
             if self.cfg.dde_client == "excel":
-                self._dde_via_excel(rne_path, xls, report, dialog, excel)
+                self._dde_via_excel(rne_path, out, report, dialog, excel)
             else:
-                self._dde_direct(rne_path, xls, report, dialog, proc, watcher)
-            if not xls.exists() or xls.stat().st_size == 0:
-                raise ExtractError(f"SymNavi の保存結果がありません: {xls}", "SYM-004")
-            log.info("xls 取得: %s (%d bytes)", xls, xls.stat().st_size)
-            report(0.6, f"xls を読み込んでいます ({xls.stat().st_size:,} bytes)")
+                self._dde_direct(rne_path, out, report, dialog, proc, watcher, fmt)
+            if not out.exists() or out.stat().st_size == 0:
+                raise ExtractError(f"SymNavi の保存結果がありません: {out}", "SYM-004")
+            log.info("SymNavi の保存結果: %s (%d bytes, 形式 %s)", out, out.stat().st_size, fmt)
 
-            def tsv_line(line: str) -> None:
-                if line.startswith("progress rows="):
-                    try:
-                        n = int(line.split("=")[1])
-                        report(min(0.95, 0.6 + 0.35 * min(1.0, n / 20000)), f"xls を読み込み中 {n:,} 行")
-                    except ValueError:
-                        pass
+            if fmt in ("TXT", "CSV"):
+                report(0.7, f"SymNavi の結果を読み込んでいます ({out.stat().st_size:,} bytes)")
+                n_rows, n_cols = text_to_tsv(out, tsv, fmt)
+                log.info("テキストから TSV へ: %d 行 × %d 列", n_rows, n_cols)
+            else:
+                report(0.6, f"xls を読み込んでいます ({out.stat().st_size:,} bytes)")
 
-            self.runner.run(VBS_DIR / "xls_to_tsv.vbs", [str(xls), self.cfg.sheet_name, str(tsv)], on_line=tsv_line)
+                def tsv_line(line: str) -> None:
+                    if line.startswith("progress rows="):
+                        try:
+                            n = int(line.split("=")[1])
+                            report(min(0.95, 0.6 + 0.35 * min(1.0, n / 20000)), f"xls を読み込み中 {n:,} 行")
+                        except ValueError:
+                            pass
+
+                self.runner.run(VBS_DIR / "xls_to_tsv.vbs", [str(out), self.cfg.sheet_name, str(tsv)], on_line=tsv_line)
             report(1.0, "抽出完了")
             if not tsv.exists():
-                raise ExtractError(f"TSV が作られませんでした: {tsv}", "XLS-001")
+                raise ExtractError(f"TSV が作られませんでした: {tsv}", "XLS-001" if fmt == "BIFF" else "TSV-001")
             ok = True
             return tsv
         finally:
             watcher.stop()
             self._stop(proc)
             self._close_excel(excel["pid"])
-            if ok and xls.exists():
-                xls.unlink()
-            elif xls.exists():
-                log.warning("失敗したため一時 xls を残します（調査用）: %s", xls)
+            if ok and out.exists():
+                out.unlink()
+            elif out.exists():
+                log.warning("失敗したため SymNavi の保存結果を残します（調査用）: %s", out)
+
+
+def text_to_tsv(src: Path, dst: Path, fmt: str = "TXT", encoding: str = "cp932") -> Tuple[int, int]:
+    """SymNavi が保存したタブ区切り / CSV テキスト（Shift-JIS）を、後段の TSV（UTF-8、1 行目が列名）にする。
+
+    SymNavi のオプションで「表題」「脚注」を出す設定だと、表の前後に 1 列だけの行が付くので除く。
+    """
+    import csv
+    import io
+    raw = src.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        text = raw[3:].decode("utf-8", errors="replace")
+    else:
+        text = raw.decode(encoding, errors="replace")
+    if fmt == "CSV":
+        rows = [r for r in csv.reader(io.StringIO(text))]
+    else:
+        rows = [line.split("\t") for line in text.splitlines()]
+    rows = [r for r in rows if any(c.strip() for c in r)]
+    if not rows:
+        raise ExtractError(f"SymNavi の保存結果が空です: {src}", "TSV-001")
+    width = max(len(r) for r in rows[:50])
+    head = next(i for i, r in enumerate(rows) if len(r) == width)
+    if head:
+        log.info("表の前の %d 行を読み飛ばしました（表題とみなす）: %s", head, [" ".join(r)[:60] for r in rows[:head]])
+    body = rows[head:]
+    tail = 0
+    while width > 1 and len(body) > 1 and len(body[-1]) == 1:
+        body.pop()
+        tail += 1
+    if tail:
+        log.info("表の後ろの %d 行を読み飛ばしました（脚注とみなす）", tail)
+    with open(dst, "w", encoding="utf-8", newline="\n") as f:
+        for r in body:
+            f.write("\t".join(c.replace("\t", " ").replace("\r", " ").replace("\n", " ") for c in r) + "\n")
+    return len(body) - 1, width
 
 
 class TsvDirExtractor(Extractor):

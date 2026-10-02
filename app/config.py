@@ -38,6 +38,7 @@ class SymNaviConfig:
     startup_wait_sec: int = 20
     dde_timeout_sec: int = 120
     dde_client: str = "python"     # "python" = Windows の DDE を直接使う（Excel 不要）/ "excel" = 旧方式（見えない Excel 経由）
+    save_format: str = "TXT"       # SymNavi の [Save] の形式。TXT = タブ区切り（xls も ACE も不要）/ CSV / BIFF = Excel 97-2003
 
 
 @dataclass
@@ -204,6 +205,8 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
             errors.append(f"log.keep_days は 1 以上にしてください: {s.log.keep_days}")
     except (TypeError, ValueError):
         errors.append(f"log.keep_days が数値ではありません: {s.log.keep_days}")
+    if s.symnavi.save_format.upper() not in ("TXT", "CSV", "BIFF"):
+        errors.append(f"symnavi.save_format が不正です: {s.symnavi.save_format}（TXT / CSV / BIFF）")
     if s.symnavi.dde_client not in ("python", "excel"):
         errors.append(f"symnavi.dde_client が不正です: {s.symnavi.dde_client}（python / excel）")
     if s.extract.mode not in ("symnavi", "tsv_dir"):

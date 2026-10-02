@@ -197,6 +197,8 @@
       <div class="field"><label for="f-dde_client">SymNavi との連携方式</label>
         <select id="f-dde_client" data-k="symnavi.dde_client"><option value="python">直接（Excel を使わない。通常）</option><option value="excel">Excel 経由（旧 VBA と同じ。見えない Excel を起動する）</option></select>
         <p class="hint">「直接」は命令ごとに SymNavi が処理したかを記録します。うまくいかない時だけ「Excel 経由」に切り替えて比べてください。</p></div>
+      <div class="field"><label for="f-save_format">SymNavi の保存形式（連携方式「直接」の時）</label>
+        <select id="f-save_format" data-k="symnavi.save_format"><option value="TXT">タブ区切りテキスト（通常。Excel 形式への変換が要らない）</option><option value="CSV">CSV</option><option value="BIFF">Excel 97-2003（旧 VBA と同じ。ACE で読む）</option></select></div>
       <div class="field"><label for="f-cscript">cscript.exe（ACE が 32bit なら C:\Windows\SysWOW64\cscript.exe）</label>
         <input id="f-cscript" data-k="cscript.path" type="text" spellcheck="false"></div>
     </details>

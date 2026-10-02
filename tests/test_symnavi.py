@@ -141,20 +141,43 @@ class DirectDdeTest(SymNaviExtractTest):
         path = command.split('"')[1]
         Path(path).write_bytes(b"x" * 100)
 
+    @staticmethod
+    def text_writer(command):
+        path = command.split('"')[1]
+        Path(path).write_bytes("ﾛｯﾄ番号\t数量\r\nL3283B0\t12\r\n0012\t\r\n".encode("cp932"))
+
     def test_direct_flow_without_excel(self):
         runner = FakeRunner([])
-        fake = FakeDde(self.writer, connect_fail=2)
+        fake = FakeDde(self.text_writer, connect_fail=2)
         tsv, calls = self.extract(runner, dde_client="python", fake=fake)
         self.assertTrue(tsv.exists())
-        self.assertEqual([c[0] for c in runner.calls], ["xls_to_tsv.vbs"])      # Excel を使う VBScript は呼ばない
+        self.assertEqual(runner.calls, [])        # 既定（タブ区切りテキスト）では VBScript も ACE も使わない
+        self.assertEqual(tsv.read_text(encoding="utf-8").splitlines(), ["ﾛｯﾄ番号\t数量", "L3283B0\t12", "0012\t"])
         self.assertEqual(fake.service, ("SymNavi", "Macro"))
         self.assertTrue(fake.commands[0].startswith('[Open("') and "【生産】引当仕掛.RNE" in fake.commands[0])
-        self.assertRegex(fake.commands[1], r'^\[Save\(".*SIKAHIKI\.xls", "BIFF"\)\]$')
+        self.assertRegex(fake.commands[1], r'^\[Save\(".*SIKAHIKI\.txt", "TXT"\)\]$')
         self.assertEqual(fake.commands[-1], "[Close()]")
         self.assertTrue(fake.closed)
         texts = [t for _, t in calls]
         self.assertIn("SymNavi のログインを待っています（0 秒）", texts)
         self.assertIn("SymNavi に接続しました", texts)
+
+    def test_biff_format_still_reads_xls(self):
+        runner = FakeRunner([])
+        fake = FakeDde(self.writer)
+        tsv, _ = self.extract(runner, dde_client="python", fake=fake, save_format="BIFF")
+        self.assertEqual([c[0] for c in runner.calls], ["xls_to_tsv.vbs"])
+        self.assertRegex(fake.commands[1], r'SIKAHIKI\.xls", "BIFF"\)\]$')
+
+    def test_symnavi_error_box_fails_fast(self):
+        ex = SymNaviExtractor(SymNaviConfig(), {"id": "u", "pass": "p"}, FakeRunner([]))
+        ex.dde_factory = lambda: FakeDde(None)
+        dialog = {"text": "", "error": "集計値を「x.xls」に保存できませんでした。"}
+        with self.assertRaises(ExtractError) as cm:
+            ex._dde_direct(self.rne, self.dir / "x.xls", lambda f, t: None, dialog, None, None, "BIFF")
+        self.assertEqual(cm.exception.code, "SYM-006")
+        self.assertIn("保存できませんでした", str(cm.exception))
+        self.assertIn("タブ区切りテキスト", str(cm.exception))     # BIFF の時は形式の変更を案内
 
     def test_busy_is_retried(self):
         fake = FakeDde(self.writer, save_results=[(False, 0, dde.BUSY), (False, 0, dde.BUSY), (True, dde.DDE_FACK, 0)])
@@ -205,6 +228,72 @@ class DirectDdeTest(SymNaviExtractTest):
         with self.assertRaises(ExtractError) as cm:
             self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=0)
         self.assertEqual(cm.exception.code, "SYM-002")
+
+
+class TextToTsvTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def conv(self, text, fmt="TXT"):
+        src = self.dir / "a.txt"
+        src.write_bytes(text.encode("cp932"))
+        dst = self.dir / "a.tsv"
+        n = symnavi.text_to_tsv(src, dst, fmt)
+        return n, dst.read_text(encoding="utf-8").splitlines()
+
+    def test_title_and_footnote_are_skipped(self):
+        n, lines = self.conv("【生産】引当仕掛\r\n\r\n品番\t数\t日付\r\nA\t1\t2026/10/02\r\nB\t\t\r\n条件：工場=稲沢\r\n")
+        self.assertEqual(n, (2, 3))
+        self.assertEqual(lines, ["品番\t数\t日付", "A\t1\t2026/10/02", "B\t\t"])
+
+    def test_csv_with_quotes(self):
+        n, lines = self.conv('品名,数\r\n"ﾎﾞﾙﾄ, M8",3\r\n', "CSV")
+        self.assertEqual(lines, ["品名\t数", "ﾎﾞﾙﾄ, M8\t3"])
+
+    def test_empty_is_error(self):
+        with self.assertRaises(ExtractError):
+            self.conv("\r\n")
+
+
+class DialogHandlingTest(unittest.TestCase):
+    """SymNavi の小窓: OK だけのエラーは記録して OK、確認（はい/いいえ）は押さない。"""
+
+    def setUp(self):
+        import os
+        from app.extract import winwatch
+        self.winwatch = winwatch
+        self.exe = os.path.abspath("NAVICL/bin/SymNavi.exe")
+        self.watcher = winwatch.WindowWatcher(self.exe, mask=["secret-id"])
+        self.ex = SymNaviExtractor(SymNaviConfig(exe=self.exe), {"id": "secret-id", "pass": "pw"}, FakeRunner([]))
+
+    def handle(self, labels, buttons):
+        w = {"hwnd": 7, "class": "#32770", "title": "Navigator クライアント", "pid": 1, "exe": self.exe,
+             "labels": labels, "buttons": buttons, "texts": labels + buttons}
+        self.watcher.current = [w]
+        dialog, shown, clicked = {"text": "", "error": ""}, [], []
+        with mock.patch.object(self.winwatch, "click_button", lambda h, b: clicked.append(b) or True):
+            self.ex._on_dialog(w, self.watcher, dialog, lambda f, t: shown.append(t))
+        return dialog, shown, clicked
+
+    def test_error_box_is_recorded_and_closed(self):
+        dialog, shown, clicked = self.handle(["集計値を「C:\\w\\SIKAHIKI.xls」に保存できませんでした。"], ["OK"])
+        self.assertEqual(clicked, ["OK"])
+        self.assertIn("保存できませんでした", dialog["error"])
+
+    def test_info_box_is_closed_without_error(self):
+        dialog, _, clicked = self.handle(["問い合わせが終了しました。"], ["OK"])
+        self.assertEqual(clicked, ["OK"])
+        self.assertEqual(dialog["error"], "")
+
+    def test_question_is_not_pressed(self):
+        dialog, shown, clicked = self.handle(["ユーザ secret-id で接続中です。続けますか？"], ["はい", "いいえ"])
+        self.assertEqual(clicked, [])
+        self.assertIn("小窓", shown[0])
+        self.assertNotIn("secret-id", shown[0])                  # ID は伏せる
 
 
 if __name__ == "__main__":

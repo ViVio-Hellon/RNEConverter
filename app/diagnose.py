@@ -73,6 +73,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         C("Excel が起動できなかった（更新中・ライセンス・初回起動の画面）", "Excel を手で開いて、何か画面が出ないか"),
     ]},
     "SYM-003": {"title": "SymNavi が RNE を開けない", "candidates": [
+        C("SymNavi がログインできていない・小窓（起動画面・ログイン失敗）を出していて命令を断った",
+          "事実の「SymNavi の画面が出ました」の中身。設定 → 認証 のパスワード。3 本とも同じなら、まずこれ"),
         C("RNE が壊れている、または別の版の SymNavi で作られた", "SymNavi で同じ RNE を手で開けるか"),
         C("RNE の場所が長い・使えない文字を含む", "RNE を短い場所（例 C:\\RNE）に置いて試す"),
         C("RNE が保存中・更新中だった", "RNE の更新日時が実行時刻の直前でないか"),
@@ -89,6 +91,12 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     "SYM-005": {"title": "SymNavi 連携の処理が時間切れ（cscript）", "candidates": [
         C("Excel / SymNavi が応答しなくなった", "実行後のプロセス数。タスクマネージャーで応答なしになっていないか"),
         C("cscript の上限（timeout_sec）が短い", "抽出の秒数と cscript.timeout_sec を比べる"),
+    ]},
+    "SYM-006": {"title": "SymNavi がエラーを表示した", "candidates": [
+        C("Excel 97-2003 形式（BIFF）での保存ができない（SymNavi の Excel 出力の不調・制限）", "保存形式を「タブ区切りテキスト」にして試す（設定 → 参照先 → 詳細）"),
+        C("保存先のフォルダに書けない・パスが長い", "メッセージの保存先をエクスプローラーで開き、ファイルを作れるか"),
+        C("SymNavi の出力形式オプション（表題・脚注・改ページ）が合わない", "SymNavi のオプション → 出力形式タブ"),
+        C("問い合わせ自体のエラー（条件・権限・サーバ）", "SymNavi で同じ RNE を手で開いて実行し、同じ小窓が出るか"),
     ]},
     "SYM-099": {"title": "SymNavi からの抽出で失敗", "candidates": [
         C("SymNavi / Excel 側のエラー", "メッセージと、直前のログ行（[dde] / [symnavi_dde] の行）を見る"),
@@ -267,7 +275,8 @@ def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
         m = e.get("msg", "")
         if "[xls_to_tsv]" in m and ("error" in m.lower() or "失敗" in m):
             facts.append(f"xls の読込: {m.split('] ', 1)[-1]}")
-        if m.startswith("失敗したため一時 xls を残します") or m.startswith("残っていたツールの Excel を終了させました"):
+        if (m.startswith("失敗したため") or m.startswith("残っていたツールの Excel を終了させました")
+                or m.startswith("SymNavi の小窓を記録して OK を押しました") or m.startswith("SymNavi の起動画面が出ていたため")):
             facts.append(m)
     return facts
 

@@ -323,8 +323,11 @@ class WindowWatcher:
     def snapshot(self) -> List[Dict[str, object]]:
         out = [w for w in list_windows() if self.is_symnavi(w) or self.is_excel(w)]
         for w in out:
-            if w.get("class") == DIALOG_CLASS:
-                w["texts"] = child_texts(int(w["hwnd"]))   # 小窓が何を言っているか
+            if w.get("class") == DIALOG_CLASS:   # 小窓が何を言っているか（ラベルとボタンを分けて持つ）
+                parts = [c for c in _children(int(w["hwnd"])) if c["text"]]
+                w["labels"] = [str(c["text"])[:200] for c in parts if str(c["class"]).lower() != "button"][:12]
+                w["buttons"] = [str(c["text"])[:40] for c in parts if str(c["class"]).lower() == "button"][:8]
+                w["texts"] = list(w["labels"]) + list(w["buttons"])   # type: ignore[arg-type]
         return out
 
     def poll(self) -> List[Dict[str, object]]:
@@ -335,20 +338,23 @@ class WindowWatcher:
     def _poll(self) -> List[Dict[str, object]]:
         now = self.snapshot()
         cur = {int(w["hwnd"]): describe(w, self.mask) for w in now}
+        new_dialogs: List[Dict[str, object]] = []
         for hwnd, text in cur.items():
             if self._seen.get(hwnd) != text:
                 who = "SymNavi" if any(self.is_symnavi(w) for w in now if int(w["hwnd"]) == hwnd) else "Excel"
                 log.info("%s の%s: %s", who, "画面が変わりました" if hwnd in self._seen else "画面が出ました", text)
                 w = next(x for x in now if int(x["hwnd"]) == hwnd)
                 if w.get("class") == DIALOG_CLASS and self.on_dialog:
-                    try:
-                        self.on_dialog(w)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    new_dialogs.append(w)
         for hwnd in set(self._seen) - set(cur):
             log.info("画面が閉じました: %s", self._seen[hwnd])
         self._seen = cur
         self.current = now
+        for w in new_dialogs:
+            try:
+                self.on_dialog(w)   # type: ignore[misc]
+            except Exception:  # noqa: BLE001
+                log.exception("小窓の扱いで失敗")
         if any(self.is_symnavi(w) for w in now):
             self.symnavi_seen = True
         return now
