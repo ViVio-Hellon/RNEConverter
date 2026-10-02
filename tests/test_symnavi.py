@@ -169,30 +169,33 @@ class DirectDdeTest(SymNaviExtractTest):
         self.assertEqual([c[0] for c in runner.calls], ["xls_to_tsv.vbs"])
         self.assertRegex(fake.commands[1], r'SIKAHIKI\.xls", "BIFF"\)\]$')
 
-    def test_save_error_falls_back_to_rne_folder(self):
-        # 実機: 作業フォルダへの保存で「集計値を…に保存できませんでした」→ RNE と同じフォルダで試す
-        ex = SymNaviExtractor(SymNaviConfig(dde_timeout_sec=5), {"id": "u", "pass": "p"}, FakeRunner([]))
-        dialog = {"text": "", "error": ""}
-        work_xls = self.dir / "work" / "SIKAHIKI.txt"
-        work_xls.parent.mkdir()
+    def test_save_error_switches_to_excel_like_old_vba(self):
+        # 実機: 直接の保存で「集計値を…に保存できませんでした」→ 旧 VBA と同じ Excel 経由で自動でやり直す
+        runner = FakeRunner(["connect ok channel=1 sec=1", "cmd open ok", "cmd save ok", "output ok via=file: x (3 bytes)"])
+        ex = SymNaviExtractor(SymNaviConfig(), {"id": "u", "pass": "p"}, runner)
+        holder = {}
+        real_direct = ex._dde_direct
 
-        def on_save(command):
-            path = command.split('"')[1]
-            if "work" in path:
-                dialog["error"] = f"集計値を「{path}」に保存できませんでした。"
-            else:
-                Path(path).write_bytes("a\tb\r\n1\t2\r\n".encode("cp932"))
+        def direct(rne_path, xls, report, dialog, proc, watcher, fmt):
+            holder["dialog"] = dialog
+            return real_direct(rne_path, xls, report, dialog, proc, watcher, fmt)
 
-        fake = FakeDde(on_save)
+        # SymNavi が保存の命令に「保存できませんでした」の小窓を出す
+        fake = FakeDde(lambda c: holder["dialog"].__setitem__("error", "集計値を「x」に保存できませんでした。"))
         ex.dde_factory = lambda: fake
+        ex._dde_direct = direct
         with self.assertLogs("app.extract.symnavi", "INFO") as cm:
-            ex._dde_direct(self.rne, work_xls, lambda f, t: None, dialog, None, None, "TXT")
-        saves = [c for c in fake.commands if c.startswith("[Save(")]
-        self.assertEqual(len(saves), 2)                                   # 1 回目でエラー → 送り直さず次の保存先へ
-        self.assertEqual(ex.saved, (self.dir / "_rneconv_SIKAHIKI.txt", "TXT"))
-        self.assertTrue(any("保存できました" in l for l in cm.output))
+            tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+        self.assertTrue(tsv.exists())
+        self.assertEqual([c[0] for c in runner.calls], ["symnavi_dde.vbs", "xls_to_tsv.vbs"])
+        self.assertEqual(Path(runner.calls[0][1][3]).suffix, ".xls")
+        self.assertTrue(any("Excel 経由に切り替えます" in l for l in cm.output))
+        # 次の RNE は最初から Excel 経由（直接で小窓を出させない）
+        runner.calls.clear()
+        ex.extract(self.rne, "SIKALOT", self.work, progress=lambda f, t: None)
+        self.assertEqual([c[0] for c in runner.calls], ["symnavi_dde.vbs", "xls_to_tsv.vbs"])
 
-    def test_save_error_everywhere_reports_all(self):
+    def test_save_error_without_fallback_reports(self):
         ex = SymNaviExtractor(SymNaviConfig(dde_timeout_sec=5), {"id": "u", "pass": "p"}, FakeRunner([]))
         dialog = {"text": "", "error": ""}
         fake = FakeDde(lambda c: dialog.__setitem__("error", "集計値を「x」に保存できませんでした。"))
@@ -200,9 +203,7 @@ class DirectDdeTest(SymNaviExtractTest):
         with self.assertRaises(ExtractError) as cm:
             ex._dde_direct(self.rne, self.dir / "SIKAHIKI.txt", lambda f, t: None, dialog, None, None, "TXT")
         self.assertEqual(cm.exception.code, "SYM-006")
-        self.assertIn("集計値をファイルに保存", str(cm.exception))          # 手で試す方法を案内
-        self.assertEqual([c.split('", "')[1][:4] for c in fake.commands if c.startswith("[Save(")],
-                         ["TXT\"", "TXT\"", "BIFF"])                       # 作業フォルダ → RNE のフォルダ → 旧 VBA と同じ形式
+        self.assertEqual(sum(1 for c in fake.commands if c.startswith("[Save(")), 1)   # 小窓を何度も出させない
 
     def test_busy_is_retried(self):
         fake = FakeDde(self.writer, save_results=[(False, 0, dde.BUSY), (False, 0, dde.BUSY), (True, dde.DDE_FACK, 0)])
@@ -216,7 +217,7 @@ class DirectDdeTest(SymNaviExtractTest):
     def test_not_processed_is_retried_then_reported(self):
         fake = FakeDde(self.writer, save_results=[(False, 0, dde.NOTPROCESSED)])
         with mock.patch.object(SymNaviExtractor, "NOT_ACCEPTED_GRACE_SEC", 0), self.assertRaises(ExtractError) as cm:
-            self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=1)
+            self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=1, excel_fallback=False)
         self.assertEqual(cm.exception.code, "SYM-006")
         self.assertIn("NOTPROCESSED", str(cm.exception))
         self.assertGreater(sum(1 for c in fake.commands if c.startswith("[Save(")), 1)   # 送り直した

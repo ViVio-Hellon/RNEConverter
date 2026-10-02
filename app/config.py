@@ -38,6 +38,7 @@ class SymNaviConfig:
     startup_wait_sec: int = 20
     dde_timeout_sec: int = 120
     dde_client: str = "python"     # "python" = Windows の DDE を直接使う（Excel 不要）/ "excel" = 旧方式（見えない Excel 経由）
+    excel_fallback: bool = True    # 直接で SymNavi が保存できない時、旧 VBA と同じ Excel 経由に自動で切り替える
     save_format: str = "TXT"       # SymNavi の [Save] の形式。TXT = タブ区切り（xls も ACE も不要）/ CSV / BIFF = Excel 97-2003
 
 

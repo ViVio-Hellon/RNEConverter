@@ -137,6 +137,11 @@ class VbsRunner:
         except subprocess.TimeoutExpired as e:
             proc.kill()
             raise ExtractError(f"VBScript がタイムアウトしました ({self.cfg.timeout_sec}s): {script.name}", "SYM-005") from e
+        except BaseException:
+            # on_line から止められた（SymNavi がエラーを出した等）。cscript を残さない
+            if proc.poll() is None:
+                proc.kill()
+            raise
         finally:
             proc.stdout.close()
             _unregister(proc)
@@ -198,6 +203,7 @@ class SymNaviExtractor(Extractor):
         self.runner = runner
         self.dde_factory = None   # 試験用: DDE の代わりを差し込む
         self.saved: Optional[Tuple[Path, str]] = None   # 実際に保存できた場所と形式
+        self._use_excel = False   # この実行の途中で Excel 経由に切り替えたら True（以降の RNE も Excel 経由）
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -293,6 +299,9 @@ class SymNaviExtractor(Extractor):
         """旧方式: symnavi_dde.vbs が見えない Excel を作り、Excel の DDEExecute で命令を送る。"""
         def dde_line(line: str) -> None:
             # symnavi_dde.vbs の出力を、画面に出す日本語と % に写す
+            if dialog.get("error"):
+                # SymNavi がエラーの小窓を出した（ツールが記録して OK 済み）。待ち続けても結果は来ない
+                raise ExtractError(f"SymNavi がエラーを表示しました:「{dialog['error']}」（Excel 経由）", "SYM-006")
             kv = _kv(line)
             if line.startswith("excel hwnd="):
                 pid = winwatch.pid_of_hwnd(int(kv.get("hwnd", "0") or 0))
@@ -435,16 +444,9 @@ class SymNaviExtractor(Extractor):
                 pass
 
     def _save_attempts(self, first: Path, fmt: str, rne_path: Path) -> List[Tuple[Path, str]]:
-        """試す保存先と形式。1) 作業フォルダ 2) RNE と同じフォルダ（旧 VBA はブックと同じフォルダに保存していた）
-        3) 同じフォルダに Excel 97-2003（旧 VBA と同じ形式）。"""
-        tag = first.stem
-        ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}
-        out = [(first, fmt)]
-        side = rne_path.parent / f"_rneconv_{tag}"
-        out.append((side.with_suffix(ext[fmt]), fmt))
-        if fmt != "BIFF":
-            out.append((side.with_suffix(".xls"), "BIFF"))
-        return out
+        """直接の方式で試す保存先と形式（1 回だけ。失敗したら Excel 経由＝旧 VBA と同じ方式に切り替える）。
+        小窓を何度も出させないため、ここで保存先や形式をあれこれ変えて試すことはしない。"""
+        return [(first, fmt)]
 
     BUSY_TITLES = ("処理中",)
 
@@ -580,7 +582,8 @@ class SymNaviExtractor(Extractor):
         report = progress or (lambda frac, text: None)
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}_{os.getpid()}"
         # 保存形式。Excel 経由は旧 VBA と同じ BIFF。直接は既定でタブ区切りテキスト（xls も ACE も要らない）
-        fmt = "BIFF" if self.cfg.dde_client == "excel" else (self.cfg.save_format or "TXT").upper()
+        use_excel = self.cfg.dde_client == "excel" or self._use_excel
+        fmt = "BIFF" if use_excel else (self.cfg.save_format or "TXT").upper()
         ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}.get(fmt, ".txt")
         work_dir.mkdir(parents=True, exist_ok=True)
         # 保存先は普通の（長い）パス。旧 VBA も普通のパスだった。実行は 1 本ずつなので名前は固定でよい
@@ -604,11 +607,28 @@ class SymNaviExtractor(Extractor):
             self._wait_window(proc, watcher, report)
             watcher.start()
 
-            if self.cfg.dde_client == "excel":
+            if use_excel:
                 self._dde_via_excel(rne_path, out, report, dialog, excel)
             else:
                 self.saved = None
-                self._dde_direct(rne_path, out, report, dialog, proc, watcher, fmt)
+                try:
+                    self._dde_direct(rne_path, out, report, dialog, proc, watcher, fmt)
+                except ExtractError as e:
+                    if e.code != "SYM-006" or not self.cfg.excel_fallback:
+                        raise
+                    # 直接では SymNavi が保存できなかった。旧 VBA と同じ方式（Excel 経由・Excel 97-2003）でやり直す。
+                    # 以降の RNE も、この実行の間は最初から Excel 経由にする（小窓を何度も出させない）
+                    log.warning("直接の方式では SymNavi が保存できなかったため、旧 VBA と同じ Excel 経由に切り替えます: %s", e)
+                    report(0.2, "旧 VBA と同じ方式（Excel 経由）でやり直しています")
+                    self._use_excel = True
+                    fmt = "BIFF"
+                    out = work_dir / f"{tag[:8]}.xls"
+                    try:
+                        out.unlink()
+                    except OSError:
+                        pass
+                    dialog.update(text="", error="")
+                    self._dde_via_excel(rne_path, out, report, dialog, excel)
                 if self.saved:
                     out, fmt = self.saved
             if not out.exists() or out.stat().st_size == 0:
