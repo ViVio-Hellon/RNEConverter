@@ -89,13 +89,28 @@
     });
     $("f-cred-pass").value = "";
     $("f-cred-clear").checked = false;
-    $("f-cred-pass").placeholder = form.credentials.has_password ? "登録済み（変更する時だけ入力）" : "未登録";
+    renderPassState();
     $("cred-hint").textContent = `保存先: ${form.resolved.credentials_file}（この PC のユーザー領域。パスワードは画面に表示しません）`;
     $("rne-dir-resolved").textContent = `実際のフォルダ: ${form.resolved.rne_dir}`;
     $("log-dir-resolved").textContent = `実際のフォルダ: ${form.resolved.log_dir}`;
     renderRneRows(form.rne_list);
     checkRneFiles();
   }
+
+  // パスワードは画面に返さない。登録済みかどうかを ●●●● と印で分かるようにする
+  function renderPassState() {
+    const f = st.form; if (!f) return;
+    const typed = $("f-cred-pass").value, clear = $("f-cred-clear").checked, has = f.credentials.has_password;
+    const s = $("cred-pass-state"), inp = $("f-cred-pass");
+    inp.placeholder = has ? "●●●●●●●●（登録済み。変える時だけ入力）" : "未登録です。入力してください";
+    inp.classList.toggle("pass-registered", has && !typed && !clear);
+    if (clear) { s.textContent = "保存すると消えます"; s.className = "pass-state warn"; }
+    else if (typed) { s.textContent = has ? "新しいパスワードに変わります（保存で確定）" : "保存すると登録されます"; s.className = "pass-state warn"; }
+    else if (has) { s.textContent = "✓ 登録済み ●●●●●●●●"; s.className = "pass-state ok"; }
+    else { s.textContent = "✕ 未登録"; s.className = "pass-state ng"; }
+  }
+  $("f-cred-pass").addEventListener("input", renderPassState);
+  $("f-cred-clear").addEventListener("change", renderPassState);
 
   function renderRneRows(list) {
     const tb = $("rne-rows"); tb.textContent = "";

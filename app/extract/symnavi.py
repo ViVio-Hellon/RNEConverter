@@ -197,6 +197,7 @@ class SymNaviExtractor(Extractor):
         self.cred = credentials
         self.runner = runner
         self.dde_factory = None   # 試験用: DDE の代わりを差し込む
+        self.saved: Optional[Tuple[Path, str]] = None   # 実際に保存できた場所と形式
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -218,7 +219,11 @@ class SymNaviExtractor(Extractor):
             # 旧 VBA と同じ「最小化・フォーカスあり」（vbMinimizedFocus = SW_SHOWMINIMIZED）。
             # SymNavi が確認を出したときに、タスクバーで気づけるようにする
             si.wShowWindow = 2
-        return _register(subprocess.Popen(cmd, startupinfo=si))
+        # 作業フォルダは SymNavi のインストール先（bin）にする。SymNavi は bin の雛形・設定（RNE.XLS、Rne.ini など）を
+        # 使うことがあり、ツールのフォルダから起動すると見つけられない可能性があるため
+        cwd = str(Path(self.cfg.exe).parent) if Path(self.cfg.exe).parent.is_dir() else None
+        log.info("SymNavi の作業フォルダ: %s", cwd)
+        return _register(subprocess.Popen(cmd, startupinfo=si, cwd=cwd))
 
     # 普通に閉じるのを待つ秒数。強制終了すると Navigator サーバ側に接続が残り、
     # しばらく（ヘルプでは約 1 分）次のログインができないことがある
@@ -394,52 +399,29 @@ class SymNaviExtractor(Extractor):
                     "何が出ているか見てください。ログインに時間がかかるなら、設定 → 参照先 → 詳細 の「起動待ち秒数」を増やしてください。",
                     "SYM-003")
             report(0.18, f"RNE を開きました: {rne_path.name}")
+            self._wait_busy_window(watcher, limit, report, dead, L)
 
-            # --- 保存（問い合わせの実行）。返るまで待つ。待つ間は別スレッドで経過を出す ---
-            ts = time.time()
-            stop = threading.Event()
-
-            def tick() -> None:
-                while not stop.wait(1.0):
-                    sec = int(time.time() - ts)
-                    report(0.22 + 0.30 * min(1.0, sec / max(1, limit)),
-                           self.wait_text(sec, limit, dialog, "SymNavi が問い合わせ・保存を実行しています"))
-
-            th = threading.Thread(target=tick, name="dde-tick", daemon=True)
-            th.start()
-            try:
-                ok, _res, err = dde.execute_with_retry(api, f'[Save("{xls}", "{fmt}")]', limit * 1000,
-                                                       self.cfg.startup_wait_sec, L, "save", dead)
-            finally:
-                stop.set()
-                th.join(2)
-            self._raise_if_symnavi_error(dialog, xls, fmt)
-            if not ok and err != dde.EXECACKTIMEOUT:
-                raise ExtractError(f"SymNavi が保存の命令を処理しませんでした（{dde.err_name(err)}）。"
-                                   "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。", "SYM-004")
-
-            # --- ファイルができて大きさが落ち着くまで待つ ---
-            last, stable, last_echo = -1, 0, -5
-            while True:
-                size = xls.stat().st_size if xls.exists() else -1
-                stable = stable + 1 if size > 0 and size == last else 0
-                last = size
-                if stable >= 2:
-                    L(f"output ok via=file sec={int(time.time() - ts)}: {xls} ({size} bytes)")
+            # --- 保存。SymNavi が「保存できませんでした」を出したら、保存先・形式を変えて試す ---
+            attempts = self._save_attempts(xls, fmt, rne_path)
+            failures: List[str] = []
+            for i, (path, f) in enumerate(attempts, 1):
+                dialog["error"] = ""
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                L(f"save try={i}/{len(attempts)} format={f} path={path}")
+                got = self._save_once(api, path, f, limit, report, dialog, dead, L)
+                if got:
+                    self.saved = (path, f)
+                    if i > 1:
+                        log.warning("SymNavi は %s（%s）になら保存できました。うまくいかなかった保存先: %s",
+                                    path, f, " / ".join(failures))
                     return
-                sec = int(time.time() - ts)
-                if sec - last_echo >= 5:
-                    L(f"wait sec={sec} limit={limit} file={size}")
-                    last_echo = sec
-                report(0.22 + 0.30 * min(1.0, sec / max(1, limit)), self.wait_text(sec, limit, dialog))
-                self._raise_if_symnavi_error(dialog, xls, fmt)
-                if sec > limit or dead():
-                    L(f"output missing after {sec}s: {xls}")
-                    raise ExtractError(
-                        f"SymNavi の結果が {limit} 秒たっても届きませんでした（{rne_path.name}）。保存先ファイルができていません。"
-                        "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
-                        "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004")
-                api.pump(1.0)
+                failures.append(f"{path}（{f}）: {dialog.get('error') or '保存されなかった'}")
+            hint = ("どの保存先・形式でも保存できませんでした。SymNavi で同じ RNE を手で開き、"
+                    "［ファイル］→［集計値をファイルに保存］で保存できるか試してください（手でもだめなら SymNavi 側の問題です）。")
+            raise ExtractError(f"SymNavi が結果を保存できませんでした。{hint} 試した保存先: " + " / ".join(failures), "SYM-006")
         finally:
             try:
                 if connected:
@@ -451,6 +433,96 @@ class SymNaviExtractor(Extractor):
                 api.close()
             except Exception:  # noqa: BLE001
                 pass
+
+    def _save_attempts(self, first: Path, fmt: str, rne_path: Path) -> List[Tuple[Path, str]]:
+        """試す保存先と形式。1) 作業フォルダ 2) RNE と同じフォルダ（旧 VBA はブックと同じフォルダに保存していた）
+        3) 同じフォルダに Excel 97-2003（旧 VBA と同じ形式）。"""
+        tag = first.stem
+        ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}
+        out = [(first, fmt)]
+        side = rne_path.parent / f"_rneconv_{tag}"
+        out.append((side.with_suffix(ext[fmt]), fmt))
+        if fmt != "BIFF":
+            out.append((side.with_suffix(".xls"), "BIFF"))
+        return out
+
+    BUSY_TITLES = ("処理中",)
+
+    def _wait_busy_window(self, watcher, limit: int, report, dead, L) -> None:
+        """SymNavi が「処理中」の小窓（問い合わせ・読み込み中）を出している間は保存を頼まない。"""
+        if watcher is None or not winwatch.available():
+            return
+        t0 = time.time()
+        seen = False
+        while time.time() - t0 < limit and not dead():
+            busy = [w for w in watcher.poll() if watcher.is_symnavi(w) and str(w.get("title") or "") in self.BUSY_TITLES]
+            if not busy:
+                break
+            seen = True
+            report(0.2, f"SymNavi が問い合わせを実行しています（{int(time.time() - t0)} 秒）")
+            time.sleep(0.5)
+        if seen:
+            L(f"busy window closed sec={time.time() - t0:.1f}")
+        time.sleep(1.0)   # 終わった直後は少し待つ
+
+    # 保存の命令 1 回の待ち。長く待つと、SymNavi が小窓を出している間ずっと止まって見える（中断も効かない）
+    SAVE_ACK_SEC = 15
+    # 保存の命令が断られた後、念のためファイルを待つ秒数
+    NOT_ACCEPTED_GRACE_SEC = 3
+
+    def _save_once(self, api, path: Path, fmt: str, limit: int, report, dialog: Dict[str, str], dead, L) -> bool:
+        """[Save] を送り、ファイルができて大きさが落ち着いたら True。SymNavi がエラーの小窓を出したら False。"""
+        ts = time.time()
+        stop = threading.Event()
+
+        def tick() -> None:
+            while not stop.wait(1.0):
+                sec = int(time.time() - ts)
+                report(0.22 + 0.30 * min(1.0, sec / max(1, limit)),
+                       self.wait_text(sec, limit, dialog, "SymNavi が結果を保存しています"))
+
+        th = threading.Thread(target=tick, name="dde-tick", daemon=True)
+        th.start()
+        try:
+            # 小窓（エラー）が出たら送り直さない。断られても同じ小窓が積み上がるだけなので
+            ok, _res, err = dde.execute_with_retry(
+                api, f'[Save("{path}", "{fmt}")]', self.SAVE_ACK_SEC * 1000, self.cfg.startup_wait_sec, L, "save",
+                cancel=lambda: dead() or bool(dialog.get("error")))
+        finally:
+            stop.set()
+            th.join(2)
+        # 小窓は少し遅れて出ることがあるので、ファイルを待つ間も見る
+        last, stable, last_echo = -1, 0, -5
+        while True:
+            if dialog.get("error"):
+                L(f"save failed by dialog: {dialog['error'][:120]}")
+                return False
+            size = path.stat().st_size if path.exists() else -1
+            stable = stable + 1 if size > 0 and size == last else 0
+            last = size
+            if stable >= 2:
+                L(f"output ok via=file sec={int(time.time() - ts)}: {path} ({size} bytes)")
+                return True
+            sec = int(time.time() - ts)
+            if not ok and err not in (dde.EXECACKTIMEOUT,) and sec >= self.NOT_ACCEPTED_GRACE_SEC and size < 0:
+                # 命令自体が断られ、ファイルも小窓も無い
+                L(f"save not accepted error={dde.err_name(err)}")
+                dialog.setdefault("error", "")
+                dialog["error"] = dialog["error"] or f"保存の命令が処理されませんでした（{dde.err_name(err)}）"
+                return False
+            if sec - last_echo >= 5:
+                L(f"wait sec={sec} limit={limit} file={size}")
+                last_echo = sec
+            report(0.22 + 0.30 * min(1.0, sec / max(1, limit)), self.wait_text(sec, limit, dialog))
+            if sec > limit or dead():
+                L(f"output missing after {sec}s: {path}")
+                if dead():
+                    raise ExtractError("SymNavi が終了しました（中断された可能性）", "SYM-099")
+                raise ExtractError(
+                    f"SymNavi の結果が {limit} 秒たっても届きませんでした。保存先ファイルができていません。"
+                    "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
+                    "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004")
+            api.pump(1.0)
 
     @staticmethod
     def _raise_if_symnavi_error(dialog: Dict[str, str], out: Path, fmt: str) -> None:
@@ -535,7 +607,10 @@ class SymNaviExtractor(Extractor):
             if self.cfg.dde_client == "excel":
                 self._dde_via_excel(rne_path, out, report, dialog, excel)
             else:
+                self.saved = None
                 self._dde_direct(rne_path, out, report, dialog, proc, watcher, fmt)
+                if self.saved:
+                    out, fmt = self.saved
             if not out.exists() or out.stat().st_size == 0:
                 raise ExtractError(f"SymNavi の保存結果がありません: {out}", "SYM-004")
             log.info("SymNavi の保存結果: %s (%d bytes, 形式 %s)", out, out.stat().st_size, fmt)

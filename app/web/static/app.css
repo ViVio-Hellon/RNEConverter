@@ -208,3 +208,10 @@ input.changed,select.changed{border-color:var(--warn)!important;background:var(-
 .tl-seg.failed{background:var(--err-soft);border-color:var(--err);color:var(--err);font-weight:700}
 .sheet-fallback{width:100%;min-height:200px;font-family:Consolas,"BIZ UDGothic",monospace;font-size:12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);color:var(--ink);padding:8px}
 @media (max-width:860px){.hist-layout{grid-template-columns:1fr}.hist-side{position:static}}
+
+/* ---- パスワードの登録状態 ---- */
+.pass-state{font-size:11px;border-radius:999px;border:1px solid;padding:0 8px;margin-left:6px;white-space:nowrap}
+.pass-state.ok{color:var(--ok);background:var(--ok-soft);border-color:var(--ok)}
+.pass-state.ng{color:var(--err);background:var(--err-soft);border-color:var(--err)}
+.pass-state.warn{color:var(--warn);background:var(--warn-soft);border-color:var(--warn)}
+input.pass-registered::placeholder{color:var(--ok);opacity:1;letter-spacing:.05em}

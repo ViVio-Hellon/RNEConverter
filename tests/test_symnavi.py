@@ -169,15 +169,40 @@ class DirectDdeTest(SymNaviExtractTest):
         self.assertEqual([c[0] for c in runner.calls], ["xls_to_tsv.vbs"])
         self.assertRegex(fake.commands[1], r'SIKAHIKI\.xls", "BIFF"\)\]$')
 
-    def test_symnavi_error_box_fails_fast(self):
-        ex = SymNaviExtractor(SymNaviConfig(), {"id": "u", "pass": "p"}, FakeRunner([]))
-        ex.dde_factory = lambda: FakeDde(None)
-        dialog = {"text": "", "error": "集計値を「x.xls」に保存できませんでした。"}
+    def test_save_error_falls_back_to_rne_folder(self):
+        # 実機: 作業フォルダへの保存で「集計値を…に保存できませんでした」→ RNE と同じフォルダで試す
+        ex = SymNaviExtractor(SymNaviConfig(dde_timeout_sec=5), {"id": "u", "pass": "p"}, FakeRunner([]))
+        dialog = {"text": "", "error": ""}
+        work_xls = self.dir / "work" / "SIKAHIKI.txt"
+        work_xls.parent.mkdir()
+
+        def on_save(command):
+            path = command.split('"')[1]
+            if "work" in path:
+                dialog["error"] = f"集計値を「{path}」に保存できませんでした。"
+            else:
+                Path(path).write_bytes("a\tb\r\n1\t2\r\n".encode("cp932"))
+
+        fake = FakeDde(on_save)
+        ex.dde_factory = lambda: fake
+        with self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            ex._dde_direct(self.rne, work_xls, lambda f, t: None, dialog, None, None, "TXT")
+        saves = [c for c in fake.commands if c.startswith("[Save(")]
+        self.assertEqual(len(saves), 2)                                   # 1 回目でエラー → 送り直さず次の保存先へ
+        self.assertEqual(ex.saved, (self.dir / "_rneconv_SIKAHIKI.txt", "TXT"))
+        self.assertTrue(any("保存できました" in l for l in cm.output))
+
+    def test_save_error_everywhere_reports_all(self):
+        ex = SymNaviExtractor(SymNaviConfig(dde_timeout_sec=5), {"id": "u", "pass": "p"}, FakeRunner([]))
+        dialog = {"text": "", "error": ""}
+        fake = FakeDde(lambda c: dialog.__setitem__("error", "集計値を「x」に保存できませんでした。"))
+        ex.dde_factory = lambda: fake
         with self.assertRaises(ExtractError) as cm:
-            ex._dde_direct(self.rne, self.dir / "x.xls", lambda f, t: None, dialog, None, None, "BIFF")
+            ex._dde_direct(self.rne, self.dir / "SIKAHIKI.txt", lambda f, t: None, dialog, None, None, "TXT")
         self.assertEqual(cm.exception.code, "SYM-006")
-        self.assertIn("保存できませんでした", str(cm.exception))
-        self.assertIn("タブ区切りテキスト", str(cm.exception))     # BIFF の時は形式の変更を案内
+        self.assertIn("集計値をファイルに保存", str(cm.exception))          # 手で試す方法を案内
+        self.assertEqual([c.split('", "')[1][:4] for c in fake.commands if c.startswith("[Save(")],
+                         ["TXT\"", "TXT\"", "BIFF"])                       # 作業フォルダ → RNE のフォルダ → 旧 VBA と同じ形式
 
     def test_busy_is_retried(self):
         fake = FakeDde(self.writer, save_results=[(False, 0, dde.BUSY), (False, 0, dde.BUSY), (True, dde.DDE_FACK, 0)])
@@ -190,9 +215,9 @@ class DirectDdeTest(SymNaviExtractTest):
 
     def test_not_processed_is_retried_then_reported(self):
         fake = FakeDde(self.writer, save_results=[(False, 0, dde.NOTPROCESSED)])
-        with self.assertRaises(ExtractError) as cm:
+        with mock.patch.object(SymNaviExtractor, "NOT_ACCEPTED_GRACE_SEC", 0), self.assertRaises(ExtractError) as cm:
             self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=1)
-        self.assertEqual(cm.exception.code, "SYM-004")
+        self.assertEqual(cm.exception.code, "SYM-006")
         self.assertIn("NOTPROCESSED", str(cm.exception))
         self.assertGreater(sum(1 for c in fake.commands if c.startswith("[Save(")), 1)   # 送り直した
         self.assertEqual(fake.commands[-1], "[Close()]")
