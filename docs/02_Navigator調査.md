@@ -76,3 +76,12 @@ SymNavi は起動 0.5〜1 秒で「Navigator クライアント」という題�
 - 直接の方式での保存先・形式の総当たり（6 章）はやめ、1 回だけにした。
 - Excel 経由でも SymNavi がエラーの小窓を出したら、ツールが記録して OK を押し、120 秒待たずにすぐ失敗にする。
 - 6 章の「手で保存して切り分け」は依頼しない（「集計値をファイルに保存」は RNE を開いた後にしかメニューに出ない）。
+
+## 8. 真因の見込み: Microsoft Store 版 Python の AppData 振り替え（2026-10-02 18:29）
+
+旧 VBA と同じ Excel 経由・Excel 97-2003 形式でも、`…\AppData\Local\RNEConverter\work\SIKAHIKI.xls` への保存で同じ小窓が出た。一方、手での保存はできる（タブ区切り・Shift-JIS・1 行目が列名、5,164 行 × 4 列。ツールの読み込みで問題なく読めることを確認）。
+方式でも形式でもなく **保存先** の問題。実行記録の Python が `…\WindowsApps\PythonSoftwareFoundation.Python.3.12_…\python.exe`（Microsoft Store 版）で、この Python は %LOCALAPPDATA% への書き込みを Python 専用の場所（`%LOCALAPPDATA%\Packages\<パッケージ名>\LocalCache\Local\…`）に振り替える。Python が作った work フォルダは SymNavi からは存在しないため、保存できなかったと考えられる。旧 VBA はブックと同じフォルダ（デスクトップ配下）に保存していた。
+対応:
+- SymNavi に保存させるフォルダを設定 `symnavi.save_dir` にし、既定を `{APP_ROOT}/work`（ツールのフォルダ）にした。読んだら消す。
+- 実行前の確認: Store 版 Python なら、ログ・記録の実際の場所を表示。SymNavi の保存先が %LOCALAPPDATA% の中ならエラーにする。
+- ログ・実行記録（%LOCALAPPDATA%\RNEConverter）もエクスプローラーでは振り替え先にある点に注意。

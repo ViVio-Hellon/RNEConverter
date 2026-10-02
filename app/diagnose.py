@@ -93,6 +93,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         C("cscript の上限（timeout_sec）が短い", "抽出の秒数と cscript.timeout_sec を比べる"),
     ]},
     "SYM-006": {"title": "SymNavi がエラーを表示した", "candidates": [
+        C("保存先が %LOCALAPPDATA% の中で、Microsoft Store 版の Python が作ったフォルダが SymNavi から見えない",
+          "環境の Python の場所に WindowsApps が含まれるか。設定 → 参照先 → 詳細 の「SymNavi に結果を保存させるフォルダ」"),
         C("Excel 97-2003 形式（BIFF）での保存ができない（SymNavi の Excel 出力の不調・制限）", "保存形式を「タブ区切りテキスト」にして試す（設定 → 参照先 → 詳細）"),
         C("保存先のフォルダに書けない・パスが長い", "メッセージの保存先をエクスプローラーで開き、ファイルを作れるか"),
         C("SymNavi の出力形式オプション（表題・脚注・改ページ）が合わない", "SymNavi のオプション → 出力形式タブ"),

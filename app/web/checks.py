@@ -140,6 +140,18 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
     if enabled and found == 0 and rne_dir_ok:
         _add(out, "error", "RNE", f"有効な RNE が 1 つも見つかりません。RNE フォルダを確認してください: {rne_dir}")
 
+    # Microsoft Store 版 Python: %LOCALAPPDATA% への書き込みが Python 専用の場所に振り替えられ、他のアプリから見えない
+    store = store_python_redirect()
+    if store:
+        local = os.environ.get("LOCALAPPDATA", "")
+        sd = os.path.normcase(str(s.symnavi.save_dir or ""))
+        if mode == "symnavi" and local and sd.startswith(os.path.normcase(local)):
+            _add(out, "error", "SymNavi 保存先",
+                 f"SymNavi に保存させるフォルダが %LOCALAPPDATA% の中です（{s.symnavi.save_dir}）。"
+                 "Microsoft Store 版の Python ではこのフォルダが SymNavi から見えず、保存に失敗します。"
+                 "設定 → 参照先 → 詳細 で別のフォルダ（既定 {APP_ROOT}/work）にしてください")
+        _add(out, "ok", "Python", f"Microsoft Store 版の Python です。ログ・実行記録などは実際には {store} に置かれます")
+
     # 見えない Excel（以前の Excel 経由の実行で残ったもの）。SymNavi や Excel 経由の連携を邪魔することがある
     if sys.platform == "win32":
         try:
@@ -174,6 +186,19 @@ def _probe_dir(folder: Path) -> Optional[str]:
     except OSError as e:
         return str(e)
     return _writable(folder)
+
+
+def store_python_redirect() -> str:
+    """Microsoft Store 版 Python なら、%LOCALAPPDATA% の振り替え先（エクスプローラーで見る場所）を返す。"""
+    exe = sys.executable or ""
+    if sys.platform != "win32" or "windowsapps" not in exe.lower():
+        return ""
+    from pathlib import PureWindowsPath
+    pfn = next((part for part in PureWindowsPath(exe).parts if part.startswith("PythonSoftwareFoundation.")), "")
+    local = os.environ.get("LOCALAPPDATA", "")
+    if not pfn or not local:
+        return ""
+    return str(PureWindowsPath(local) / "Packages" / pfn / "LocalCache" / "Local" / "RNEConverter")
 
 
 def has_blocking(checks: List[Dict[str, str]]) -> bool:

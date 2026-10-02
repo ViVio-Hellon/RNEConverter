@@ -12,3 +12,4 @@ rne/*
 config/credentials.json
 config/python_path.txt
 .venv/
+work/

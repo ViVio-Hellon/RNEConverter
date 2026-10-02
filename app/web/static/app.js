@@ -695,7 +695,7 @@
   document.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
     const inp = document.querySelector(`[data-k="${b.dataset.pick}"]`);
     let start = inp.value;
-    const resolvedKey = { "extract.rne_dir": "rne_dir", "extract.tsv_dir": "tsv_dir", "output.save_dir": "save_dir", "log.dir": "log_dir" }[b.dataset.pick];
+    const resolvedKey = { "extract.rne_dir": "rne_dir", "extract.tsv_dir": "tsv_dir", "output.save_dir": "save_dir", "log.dir": "log_dir", "symnavi.save_dir": "symnavi_save_dir" }[b.dataset.pick];
     if (start.includes("{") && st.form) start = (resolvedKey && st.form.resolved[resolvedKey]) || "";
     if (b.dataset.pickKind === "file") start = start.replace(/[\\/][^\\/]*$/, "");
     openPicker({ kind: b.dataset.pickKind, ext: b.dataset.pickExt || "", start, onChoose: (p) => { inp.value = p; markDirty(); if (b.dataset.pick === "extract.rne_dir") checkRneFiles(); } });

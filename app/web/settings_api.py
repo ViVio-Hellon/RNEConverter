@@ -70,6 +70,7 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
             "dde_timeout_sec": sy.get("dde_timeout_sec", 120),
             "dde_client": sy.get("dde_client", "python"),
             "save_format": sy.get("save_format", "TXT"),
+            "save_dir": sy.get("save_dir", "{APP_ROOT}/work"),
         },
         "cscript": {"path": cs.get("path", r"C:\Windows\System32\cscript.exe")},
         "log": {"dir": lg.get("dir", "{LOCALAPPDATA}/logs"), "keep_days": lg.get("keep_days", 90),
@@ -85,6 +86,7 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
         "log_dir": (expand_path(form["log"]["dir"], app_root, local_base) if str(form["log"]["dir"]).strip()
                     else str(local_base / "logs")),
         "log_local": str(local_base / "logs"),
+        "symnavi_save_dir": expand_path(str(form["symnavi"]["save_dir"] or ""), app_root, local_base),
     }
     form["revision"] = revision(app_root, local_base)
     return form
@@ -159,6 +161,7 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 120), "保存完了待ち秒数", 10, 3600),
             "dde_client": _choice(sy.get("dde_client"), ("python", "excel"), "python", "SymNavi との連携方式"),
             "save_format": _choice(sy.get("save_format"), ("TXT", "CSV", "BIFF"), "TXT", "SymNavi の保存形式"),
+            "save_dir": _text(sy.get("save_dir")) or "{APP_ROOT}/work",
         },
         "cscript": {"path": _text(cs.get("path"))},
         "log": {"dir": _text(lg.get("dir")) or "{LOCALAPPDATA}/logs",

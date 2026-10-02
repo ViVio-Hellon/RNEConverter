@@ -162,6 +162,23 @@ class DirectDdeTest(SymNaviExtractTest):
         self.assertIn("SymNavi のログインを待っています（0 秒）", texts)
         self.assertIn("SymNavi に接続しました", texts)
 
+    def test_symnavi_saves_outside_appdata(self):
+        fake = FakeDde(self.text_writer)
+        save_dir = self.dir / "toolroot" / "work"
+        self.extract(FakeRunner([]), dde_client="python", fake=fake, save_dir=str(save_dir))
+        save = next(c for c in fake.commands if c.startswith("[Save("))
+        self.assertIn(str(save_dir / "SIKAHIKI.txt"), save)                 # 作業フォルダ（AppData）ではない
+        self.assertFalse((save_dir / "SIKAHIKI.txt").exists())              # 読んだら消す
+
+    def test_store_python_is_detected(self):
+        from app.web import checks
+        exe = r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe"
+        with mock.patch.object(checks.sys, "platform", "win32"), mock.patch.object(checks.sys, "executable", exe), \
+             mock.patch.dict("os.environ", {"LOCALAPPDATA": r"C:\Users\u\AppData\Local"}):
+            got = checks.store_python_redirect()
+        self.assertIn("Packages", got)
+        self.assertIn("PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0", got)
+
     def test_biff_format_still_reads_xls(self):
         runner = FakeRunner([])
         fake = FakeDde(self.writer)

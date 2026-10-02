@@ -428,8 +428,8 @@ class SymNaviExtractor(Extractor):
                                     path, f, " / ".join(failures))
                     return
                 failures.append(f"{path}（{f}）: {dialog.get('error') or '保存されなかった'}")
-            hint = ("どの保存先・形式でも保存できませんでした。SymNavi で同じ RNE を手で開き、"
-                    "［ファイル］→［集計値をファイルに保存］で保存できるか試してください（手でもだめなら SymNavi 側の問題です）。")
+            hint = ("SymNavi に結果を保存させるフォルダ（設定 → 参照先 → 詳細）が SymNavi から書けるか確かめてください。"
+                    "%LOCALAPPDATA% の中は、Microsoft Store 版の Python では SymNavi から見えません。")
             raise ExtractError(f"SymNavi が結果を保存できませんでした。{hint} 試した保存先: " + " / ".join(failures), "SYM-006")
         finally:
             try:
@@ -586,8 +586,12 @@ class SymNaviExtractor(Extractor):
         fmt = "BIFF" if use_excel else (self.cfg.save_format or "TXT").upper()
         ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}.get(fmt, ".txt")
         work_dir.mkdir(parents=True, exist_ok=True)
-        # 保存先は普通の（長い）パス。旧 VBA も普通のパスだった。実行は 1 本ずつなので名前は固定でよい
-        out = work_dir / f"{tag[:8]}{ext}"
+        # SymNavi に保存させるフォルダは %LOCALAPPDATA% の外（既定はツールのフォルダの work）。
+        # Microsoft Store 版の Python では、Python が AppData に作ったフォルダは Python 専用の場所に振り替えられ、
+        # SymNavi からは見えないため「集計値を…に保存できませんでした」になる（実機で確認）。旧 VBA もブックの隣に保存していた
+        save_dir = Path(self.cfg.save_dir) if self.cfg.save_dir else work_dir
+        save_dir.mkdir(parents=True, exist_ok=True)
+        out = save_dir / f"{tag[:8]}{ext}"
         tsv = work_dir / f"{tag}_{stamp}.tsv"
         try:
             out.unlink()
@@ -622,7 +626,7 @@ class SymNaviExtractor(Extractor):
                     report(0.2, "旧 VBA と同じ方式（Excel 経由）でやり直しています")
                     self._use_excel = True
                     fmt = "BIFF"
-                    out = work_dir / f"{tag[:8]}.xls"
+                    out = save_dir / f"{tag[:8]}.xls"
                     try:
                         out.unlink()
                     except OSError:
