@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from app.config import CscriptConfig, SymNaviConfig
-from app.extract import symnavi
+from app.extract import dde, symnavi
 from app.extract.symnavi import ExtractError, SymNaviExtractor
 
 
@@ -48,8 +48,10 @@ class SymNaviExtractTest(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
-    def extract(self, runner):
-        ex = SymNaviExtractor(SymNaviConfig(), {"id": "u", "pass": "p"}, runner)
+    def extract(self, runner, dde_client="excel", fake=None, **cfg):
+        ex = SymNaviExtractor(SymNaviConfig(dde_client=dde_client, **cfg), {"id": "u", "pass": "p"}, runner)
+        if fake is not None:
+            ex.dde_factory = lambda: fake
         calls = []
         tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: calls.append((f, t)))
         return tsv, calls
@@ -84,6 +86,101 @@ class SymNaviExtractTest(unittest.TestCase):
         self.assertIn("届きませんでした", msg)
         self.assertIn("保存完了待ち秒数", msg)
         self.assertIn("【生産】引当仕掛.RNE", msg)
+
+
+import time as _time  # noqa: E402
+
+_sleep = _time.sleep
+
+
+class FakeDde:
+    """Windows の DDE の代わり。connect_fail 回は接続に失敗し、save_results の順に保存の結果を返す。"""
+
+    def __init__(self, xls_writer=None, connect_fail=0, save_results=((True, dde.DDE_FACK, 0),)):
+        self.connect_fail = connect_fail
+        self.save_results = list(save_results)
+        self.commands = []
+        self.xls_writer = xls_writer
+        self.closed = False
+
+    def connect(self, service, topic):
+        self.service = (service, topic)
+        if self.connect_fail > 0:
+            self.connect_fail -= 1
+            return False
+        return True
+
+    def last_error(self):
+        return 0x400A
+
+    def execute(self, command, timeout_ms):
+        self.commands.append(command)
+        if command.startswith("[Save("):
+            r = self.save_results.pop(0) if len(self.save_results) > 1 else self.save_results[0]
+            if r[0] and self.xls_writer:
+                self.xls_writer(command)
+            return r
+        return True, dde.DDE_FACK, 0
+
+    def pump(self, seconds):
+        _sleep(min(seconds, 0.02))
+
+    def close(self):
+        self.closed = True
+
+
+class DirectDdeTest(SymNaviExtractTest):
+    """連携方式「直接」: Excel も symnavi_dde.vbs も使わない。"""
+
+    @staticmethod
+    def writer(command):
+        path = command.split('"')[1]
+        Path(path).write_bytes(b"x" * 100)
+
+    def test_direct_flow_without_excel(self):
+        runner = FakeRunner([])
+        fake = FakeDde(self.writer, connect_fail=2)
+        tsv, calls = self.extract(runner, dde_client="python", fake=fake)
+        self.assertTrue(tsv.exists())
+        self.assertEqual([c[0] for c in runner.calls], ["xls_to_tsv.vbs"])      # Excel を使う VBScript は呼ばない
+        self.assertEqual(fake.service, ("SymNavi", "Macro"))
+        self.assertTrue(fake.commands[0].startswith('[Open("') and "【生産】引当仕掛.RNE" in fake.commands[0])
+        self.assertRegex(fake.commands[1], r'^\[Save\(".*SIKAHIKI\.xls", "BIFF"\)\]$')
+        self.assertEqual(fake.commands[-1], "[Close()]")
+        self.assertTrue(fake.closed)
+        texts = [t for _, t in calls]
+        self.assertIn("SymNavi のログインを待っています（0 秒）", texts)
+        self.assertIn("SymNavi に接続しました", texts)
+
+    def test_busy_is_retried(self):
+        fake = FakeDde(self.writer, save_results=[(False, 0, dde.BUSY), (False, 0, dde.BUSY), (True, dde.DDE_FACK, 0)])
+        with self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            tsv, _ = self.extract(FakeRunner([]), dde_client="python", fake=fake)
+        self.assertTrue(tsv.exists())
+        self.assertEqual(sum(1 for c in fake.commands if c.startswith("[Save(")), 3)
+        self.assertTrue(any("cmd save busy" in l for l in cm.output))
+        self.assertTrue(any("cmd save ok" in l and "tries=3" in l for l in cm.output))
+
+    def test_not_processed_is_reported(self):
+        fake = FakeDde(self.writer, save_results=[(False, 0, dde.NOTPROCESSED)])
+        with self.assertRaises(ExtractError) as cm:
+            self.extract(FakeRunner([]), dde_client="python", fake=fake)
+        self.assertEqual(cm.exception.code, "SYM-004")
+        self.assertIn("NOTPROCESSED", str(cm.exception))
+        self.assertEqual(fake.commands[-1], "[Close()]")
+
+    def test_no_file_times_out_with_guidance(self):
+        fake = FakeDde(None)   # 受け付けたがファイルを作らない（実機で起きたこと）
+        with self.assertRaises(ExtractError) as cm:
+            self.extract(FakeRunner([]), dde_client="python", fake=fake, dde_timeout_sec=1)
+        self.assertEqual(cm.exception.code, "SYM-004")
+        self.assertIn("届きませんでした", str(cm.exception))
+
+    def test_connect_failure(self):
+        fake = FakeDde(None, connect_fail=10_000)
+        with self.assertRaises(ExtractError) as cm:
+            self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=0)
+        self.assertEqual(cm.exception.code, "SYM-002")
 
 
 if __name__ == "__main__":

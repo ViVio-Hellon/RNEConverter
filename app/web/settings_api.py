@@ -68,6 +68,7 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
             "sheet_name": sy.get("sheet_name", "Page1"),
             "startup_wait_sec": sy.get("startup_wait_sec", 30),
             "dde_timeout_sec": sy.get("dde_timeout_sec", 120),
+            "dde_client": sy.get("dde_client", "python"),
         },
         "cscript": {"path": cs.get("path", r"C:\Windows\System32\cscript.exe")},
         "log": {"dir": lg.get("dir", "{LOCALAPPDATA}/logs"), "keep_days": lg.get("keep_days", 90),
@@ -106,6 +107,13 @@ def _float(v: Any, name: str, lo: float, hi: float) -> float:
     if not lo <= n <= hi:
         raise SettingsInputError(f"{name} は {lo}〜{hi} で入力してください（{n}）")
     return n
+
+
+def _choice(v: Any, allowed: Tuple[str, ...], default: str, name: str) -> str:
+    t = _text(v) or default
+    if t not in allowed:
+        raise SettingsInputError(f"{name}が不正です: {t}")
+    return t
 
 
 def _text(v: Any) -> str:
@@ -148,6 +156,7 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "sheet_name": _text(sy.get("sheet_name")) or "Page1",
             "startup_wait_sec": _int(sy.get("startup_wait_sec", 30), "起動待ち秒数", 1, 600),
             "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 120), "保存完了待ち秒数", 10, 3600),
+            "dde_client": _choice(sy.get("dde_client"), ("python", "excel"), "python", "SymNavi との連携方式"),
         },
         "cscript": {"path": _text(cs.get("path"))},
         "log": {"dir": _text(lg.get("dir")) or "{LOCALAPPDATA}/logs",

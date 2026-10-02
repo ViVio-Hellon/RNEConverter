@@ -10,8 +10,9 @@ SymNavi の RNE 問合せ結果を **SQLite (.sqlite3)** に変換して共有�
 ```
 Python (標準ライブラリ)
   ├─ subprocess ── SymNavi.exe を起動 / 終了（PID で管理）
-  ├─ subprocess ── cscript.exe ── app/extract/vbs/symnavi_dde.vbs ── Excel.Application(COM) ── DDE ── SymNavi
-  │                             └─ app/extract/vbs/xls_to_tsv.vbs ── ADODB + ACE(Excel 8.0) ── Temp.xls → TSV
+  ├─ ctypes ────── Windows の DDE（user32.dll の DDEML）── SymNavi に [Open][Save BIFF][Close]（Excel は使わない）
+  ├─ subprocess ── cscript.exe ── app/extract/vbs/xls_to_tsv.vbs ── ADODB + ACE(Excel 8.0) ── 結果の xls → TSV
+  │               （設定で「Excel 経由」にした時だけ symnavi_dde.vbs ── 見えない Excel ── DDE。旧 VBA と同じ方式）
   ├─ csv ───────── TSV を読む
   ├─ transform ─── 列型を推定（日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）
   ├─ sqlite3 ───── ローカル work に <出力名>.sqlite3 を生成（1 トランザクション、_meta 付き）
@@ -90,11 +91,9 @@ RNEConverter/
 
 ### 実行が「SymNavi の結果を待っています」で止まって見える時
 
-SymNavi に RNE を開かせて保存を頼んだあと、ツールは毎秒次の 3 つを確かめ、どれかで結果を受け取った時点で先へ進みます（旧 VBA と同じ考え方）。
+SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。「忙しい」と返された時は、起動待ち秒数まで 1 秒おきに送り直します。保存を頼んだあとは、保存先の xls（`%LOCALAPPDATA%\RNEConverter\work\<出力名>.xls`）ができて大きさが落ち着くまで待ちます。
 
-1. 保存先の xls ファイルができたか（`%LOCALAPPDATA%\RNEConverter\work\<出力名>.xls`）
-2. ツールが使っている Excel に結果のブックが届いたか
-3. 開いている Excel に、まだ保存されていない「Page1」シートのブックが届いたか
+「Excel 経由」（旧 VBA と同じ）にした時は、見えない Excel を 1 つ起動して命令を送り、毎秒「xls ファイル」「ツールの Excel に届いたブック」「開いている Excel に届いた保存前の Page1 ブック」を確かめます。
 
 画面には経過秒数と上限（既定 120 秒。旧 VBA は SIKALOT でも 15〜30 秒ほど）が出ます。35 秒を過ぎると確認を促す文が出ます。
 

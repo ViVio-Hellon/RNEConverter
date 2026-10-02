@@ -91,7 +91,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         C("cscript の上限（timeout_sec）が短い", "抽出の秒数と cscript.timeout_sec を比べる"),
     ]},
     "SYM-099": {"title": "SymNavi からの抽出で失敗", "candidates": [
-        C("SymNavi / Excel 側のエラー", "メッセージと、直前のログ行（[symnavi_dde] の行）を見る"),
+        C("SymNavi / Excel 側のエラー", "メッセージと、直前のログ行（[dde] / [symnavi_dde] の行）を見る"),
         C("前回の SymNavi / Excel が残っていた", "記録の「実行前のプロセス数」"),
     ]},
     "XLS-001": {"title": "SymNavi の結果（xls）を読めない", "candidates": [
@@ -185,9 +185,28 @@ def _events_for(rec: Dict[str, Any], item: Dict[str, Any]) -> List[Dict[str, Any
     return [e for e in rec.get("events", []) if t0 - 0.5 <= e.get("t", 0) < t1]
 
 
+_DDE_TAGS = ("[symnavi_dde] ", "[dde] ")
+
+
+def _dde_lines(events: List[Dict[str, Any]]) -> List[tuple]:
+    """SymNavi 連携の出力行（旧方式 [symnavi_dde] / 直接 [dde]）を (時刻, 行) で返す。"""
+    out = []
+    for e in events:
+        m = e.get("msg", "")
+        for tag in _DDE_TAGS:
+            if tag in m:
+                out.append((e.get("t", 0), m.split(tag, 1)[1]))
+                break
+    return out
+
+
 def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
     facts = []
-    dde = [e["msg"].split("] ", 1)[1] for e in events if "[symnavi_dde]" in e.get("msg", "") and "] " in e["msg"]]
+    tl = _dde_lines(events)
+    dde = [l for _, l in tl]
+    direct = any("[dde] " in e.get("msg", "") for e in events)
+    if dde:
+        facts.append("SymNavi との連携方式: " + ("直接（Excel を使わない）" if direct else "Excel 経由"))
     waits = [l for l in dde if l.startswith("connect wait")]
     ok = next((l for l in dde if l.startswith("connect ok")), None)
     if ok:
@@ -195,37 +214,41 @@ def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
     elif waits or any(l.startswith("connect failed") for l in dde):
         last = _kv(waits[-1]).get("sec", "?") if waits else "?"
         facts.append(f"SymNavi への接続: できなかった（{last} 秒まで待った）")
-    if any(l.startswith("cmd open ok") for l in dde):
-        facts.append("RNE を開く指示: 受け付けられた")
-    for l in dde:
-        if l.startswith("cmd open error"):
-            facts.append(f"RNE を開く指示: エラー（{l[len('cmd open error'):].strip()}）")
-        if l.startswith("cmd save error"):
-            facts.append(f"保存の指示: エラーが返った（{l[len('cmd save error'):].strip()}）。その後も待った")
-    if any(l.startswith("cmd save ok") for l in dde):
-        facts.append("保存の指示: 受け付けられた")
+    for name, label in (("open", "RNE を開く指示"), ("save", "保存の指示")):
+        busy = [l for l in dde if l.startswith(f"cmd {name} busy")]
+        if busy:
+            facts.append(f"{label}: SymNavi が「忙しい」と {len(busy)} 回返した（ログイン中・処理中の疑い）")
+        for l in dde:
+            if l.startswith(f"cmd {name} ok"):
+                kv = _kv(l)
+                took = f"、{kv['sec']} 秒で返答" if "sec" in kv else ""
+                facts.append(f"{label}: 受け付けられた{took}")
+            if l.startswith(f"cmd {name} error"):
+                facts.append(f"{label}: 処理されなかった（{l[len(f'cmd {name} error'):].strip(' =')}）")
     wl = [l for l in dde if l.startswith("wait ")]
     if wl:
         kv = _kv(wl[-1])
-        facts.append(f"結果待ち: 最後の確認は {kv.get('sec', '?')} 秒（上限 {kv.get('limit', '?')} 秒）。"
-                     f"保存ファイル {_fmt_size(kv.get('file'))}、裏の Excel のブック {kv.get('own_books', '?')} 冊、"
-                     f"開いている Excel の保存前ブック {kv.get('other_books', '?')} 冊")
+        text = (f"結果待ち: 最後の確認は {kv.get('sec', '?')} 秒（上限 {kv.get('limit', '?')} 秒）。"
+                f"保存ファイル {_fmt_size(kv.get('file'))}")
+        if "own_books" in kv:
+            text += f"、裏の Excel のブック {kv.get('own_books')} 冊、開いている Excel の保存前ブック {kv.get('other_books', '?')} 冊"
+        facts.append(text)
     for l in dde:
         if l.startswith("found workbook"):
             facts.append(f"Excel にブックが届いた: {l}")
         if l.startswith("output ok"):
             facts.append(f"結果の受け取り: できた（{_kv(l).get('via', '?').rstrip(':')}）")
         if l.startswith("output missing"):
-            facts.append("結果の受け取り: できなかった（ファイルもブックも無し）")
+            facts.append("結果の受け取り: できなかった（保存ファイルができていない）")
     # 保存の指示がすぐ返ったか（旧 VBA では保存に 15〜30 秒かかっていた = 問い合わせが動いていない疑い）
-    t_open = next((e["t"] for e in events if "[symnavi_dde] cmd open ok" in e.get("msg", "")), None)
-    t_save = next((e["t"] for e in events if "[symnavi_dde] cmd save" in e.get("msg", "")), None)
-    t_conn = next((e["t"] for e in events if "[symnavi_dde] connect ok" in e.get("msg", "")), None)
-    if t_save is not None and t_conn is not None and t_save - t_conn < 2 and not any(l.startswith("output ok") for l in dde):
-        facts.append(f"開く・保存の指示が接続から {t_save - t_conn:.0f} 秒で返った（旧 VBA では保存に 15〜30 秒）。"
-                     "SymNavi が命令を受け流し、問い合わせが動いていない疑い")
-    elif t_open is not None and t_save is not None:
-        facts.append(f"保存の指示が返るまで {t_save - t_open:.0f} 秒")
+    t_conn = next((t for t, l in tl if l.startswith("connect ok")), None)
+    save_ok = next(((t, l) for t, l in tl if l.startswith("cmd save ok")), None)
+    if save_ok and not any(l.startswith("output ok") for l in dde):
+        took = _kv(save_ok[1]).get("sec")
+        quick = float(took) < 2 if took else (t_conn is not None and save_ok[0] - t_conn < 2)
+        if quick:
+            facts.append("保存の指示がすぐ（2 秒未満で）返ったのに結果が無い（旧 VBA では保存に 15〜30 秒）。"
+                         "SymNavi が命令を受け流し、問い合わせが動いていない疑い")
     shown = [e["msg"] for e in events if "の画面が出ました" in e.get("msg", "") or "の画面が変わりました" in e.get("msg", "")]
     for m in shown[:12]:
         facts.append(m)

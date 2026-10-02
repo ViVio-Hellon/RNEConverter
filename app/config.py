@@ -37,6 +37,7 @@ class SymNaviConfig:
     process_name: str = "SymNavi.exe"
     startup_wait_sec: int = 20
     dde_timeout_sec: int = 120
+    dde_client: str = "python"     # "python" = Windows の DDE を直接使う（Excel 不要）/ "excel" = 旧方式（見えない Excel 経由）
 
 
 @dataclass
@@ -203,6 +204,8 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
             errors.append(f"log.keep_days は 1 以上にしてください: {s.log.keep_days}")
     except (TypeError, ValueError):
         errors.append(f"log.keep_days が数値ではありません: {s.log.keep_days}")
+    if s.symnavi.dde_client not in ("python", "excel"):
+        errors.append(f"symnavi.dde_client が不正です: {s.symnavi.dde_client}（python / excel）")
     if s.extract.mode not in ("symnavi", "tsv_dir"):
         errors.append(f"extract.mode が不正です: {s.extract.mode}")
     if not s.rne_list:

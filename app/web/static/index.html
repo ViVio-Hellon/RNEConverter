@@ -194,6 +194,9 @@
         <div class="field"><label for="f-wait">起動待ち秒数</label><input id="f-wait" data-k="symnavi.startup_wait_sec" type="number" min="1" max="600"></div>
         <div class="field"><label for="f-dde">保存完了待ち秒数</label><input id="f-dde" data-k="symnavi.dde_timeout_sec" type="number" min="10" max="3600"></div>
       </div>
+      <div class="field"><label for="f-dde_client">SymNavi との連携方式</label>
+        <select id="f-dde_client" data-k="symnavi.dde_client"><option value="python">直接（Excel を使わない。通常）</option><option value="excel">Excel 経由（旧 VBA と同じ。見えない Excel を起動する）</option></select>
+        <p class="hint">「直接」は命令ごとに SymNavi が処理したかを記録します。うまくいかない時だけ「Excel 経由」に切り替えて比べてください。</p></div>
       <div class="field"><label for="f-cscript">cscript.exe（ACE が 32bit なら C:\Windows\SysWOW64\cscript.exe）</label>
         <input id="f-cscript" data-k="cscript.path" type="text" spellcheck="false"></div>
     </details>

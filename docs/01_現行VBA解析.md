@@ -577,3 +577,13 @@ Python (標準ライブラリ)
 - 実行記録に「画面のある Excel の数」を加え、EXCEL.EXE の数との差（見えない Excel）を事実として出す。
 - 分析: 開く・保存の指示が接続から 2 秒未満で返り、結果も無い時に「受け流された疑い」を事実に出す。中断（CAN-001）が抽出中なら SYM-004 の候補も出す。
 - ログの SymNavi 起動行から ID も伏せる（パスワードに加えて）。
+
+### 18-12. SymNavi との DDE から Excel を外した（2026-10-02）
+
+「Excel は要らないのでは」という指摘を受けて見直した。旧 VBA が Excel を使っていたのは、DDE の送り手（クライアント）が Excel だったからで、データの受け渡しには使っていない。Python 標準ライブラリの ctypes から Windows の DDEML（user32.dll の DdeInitialize / DdeConnect / DdeClientTransaction）を直接呼べるので、Excel も symnavi_dde.vbs も不要になる（解析の初版で「標準ライブラリ不可」としたのは誤り）。
+- 既定は `symnavi.dde_client = "python"`（直接）。`"excel"` で旧方式に戻せる（比較・切り分け用）。
+- 命令ごとに結果が分かる: 受け付け（DDE_FACK）/ 忙しい（DMLERR_BUSY → 1 秒おきに送り直し）/ 処理しなかった（DMLERR_NOTPROCESSED → SYM-004 として即終了）/ 時間切れ。旧 VBA のコメントにあった「成功したか判断できない」問題が解ける。
+- 保存の命令は SymNavi が返答するまで（保存完了待ち秒数まで）待つ。待つ間はこのスレッドのメッセージを流す（DDE の一斉呼びかけを止めないため）。
+- 文字コードは ANSI（日本語 Windows では cp932）で送る。SymNavi のような古いアプリと同じ。
+- xls の読み取りは従来どおり ACE（xls_to_tsv.vbs、ADODB）。Excel 本体は起動しない。
+- 未検証: 実機の SymNavi が DDEML 直接の命令にどう返答するか。

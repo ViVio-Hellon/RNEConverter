@@ -253,8 +253,18 @@ class DiagnoseTest(unittest.TestCase):
               {"t": 54.5, "lv": "INFO", "src": "x", "msg": "  [symnavi_dde] wait sec=50 limit=120 file=-1 own_books=0 other_books=0"},
               {"t": 5.0, "lv": "INFO", "src": "x", "msg": "SymNavi の画面が出ました: 画面「Navigator クライアント」(SymNavi.exe pid=1 class=X、最小化)"}]
         text = "\n".join(diagnose.symnavi_facts(ev))
-        self.assertIn("接続から 0 秒で返った", text)
+        self.assertIn("保存の指示がすぐ", text)
         self.assertIn("Navigator クライアント", text)
+
+    def test_direct_dde_facts(self):
+        ev = [{"t": 1, "lv": "INFO", "src": "x", "msg": "  [dde] connect ok sec=3"},
+              {"t": 2, "lv": "INFO", "src": "x", "msg": "  [dde] cmd open ok sec=0.1 tries=1 flags=0x8000"},
+              {"t": 3, "lv": "INFO", "src": "x", "msg": "  [dde] cmd save busy tries=1 (retry)"},
+              {"t": 4, "lv": "INFO", "src": "x", "msg": "  [dde] cmd save error=NOTPROCESSED sec=0.0 tries=2"}]
+        text = "\n".join(diagnose.symnavi_facts(ev))
+        self.assertIn("直接（Excel を使わない）", text)
+        self.assertIn("「忙しい」と 1 回", text)
+        self.assertIn("保存の指示: 処理されなかった（NOTPROCESSED", text)
 
     def test_cancel_during_extract_shows_wait_candidates(self):
         causes = [c["cause"] for c in diagnose._candidates("CAN-001", "extract")]

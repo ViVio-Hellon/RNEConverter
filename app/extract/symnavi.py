@@ -15,13 +15,14 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from ..config import CscriptConfig, SymNaviConfig
-from . import winwatch
+from . import dde, winwatch
 
 log = logging.getLogger(__name__)
 
@@ -186,6 +187,7 @@ class SymNaviExtractor(Extractor):
         self.cfg = cfg
         self.cred = credentials
         self.runner = runner
+        self.dde_factory = None   # 試験用: DDE の代わりを差し込む
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -264,6 +266,160 @@ class SymNaviExtractor(Extractor):
         _kill_pid(pid)
         _owned_pids.discard(pid)
 
+    def _dde_via_excel(self, rne_path: Path, xls: Path, report, dialog: Dict[str, str], excel: Dict[str, int]) -> None:
+        """旧方式: symnavi_dde.vbs が見えない Excel を作り、Excel の DDEExecute で命令を送る。"""
+        def dde_line(line: str) -> None:
+            # symnavi_dde.vbs の出力を、画面に出す日本語と % に写す
+            kv = _kv(line)
+            if line.startswith("excel hwnd="):
+                pid = winwatch.pid_of_hwnd(int(kv.get("hwnd", "0") or 0))
+                if pid:
+                    excel["pid"] = pid
+                    _owned_pids.add(pid)
+                    log.info("ツールが使う Excel: pid=%d（終わったら必ず閉じる）", pid)
+            elif line.startswith("connect wait"):
+                report(0.05, f"SymNavi のログインを待っています（{kv.get('sec', '?')} 秒）")
+            elif line.startswith("connect ok"):
+                report(0.12, "SymNavi に接続しました")
+            elif line.startswith("cmd open ok"):
+                report(0.18, f"RNE を開きました: {rne_path.name}")
+            elif line.startswith("cmd save"):
+                report(0.22, "SymNavi が問い合わせを実行しています（結果を待っています）")
+            elif line.startswith("wait "):
+                sec, limit = int(kv.get("sec", 0)), max(1, int(kv.get("limit", 1)))
+                report(0.22 + 0.30 * min(1.0, sec / limit), self.wait_text(sec, limit, dialog))
+            elif line.startswith("found workbook"):
+                report(0.55, "SymNavi の結果を Excel から受け取りました")
+            elif line.startswith("output ok"):
+                report(0.58, "SymNavi の結果を受け取りました")
+            else:
+                report(None, line)  # % は変えず文言だけ
+
+        report(0.05, "SymNavi に接続しています（ログイン待ち）")
+        try:
+            self.runner.run(VBS_DIR / "symnavi_dde.vbs",
+                            [self.cfg.dde_app, self.cfg.dde_topic, str(rne_path), str(xls),
+                             str(self.cfg.startup_wait_sec), str(self.cfg.dde_timeout_sec),
+                             self.cfg.sheet_name],
+                            on_line=dde_line)
+        except ExtractError as e:
+            if "rc=6" in str(e):
+                raise ExtractError(
+                    f"SymNavi の結果が {self.cfg.dde_timeout_sec} 秒たっても届きませんでした（{rne_path.name}）。"
+                    "保存先ファイルも、Excel のブックもできていません。"
+                    "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
+                    "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004") from e
+            if "rc=4" in str(e):
+                raise ExtractError(
+                    f"SymNavi に接続できませんでした（{self.cfg.startup_wait_sec} 秒）。SymNavi.exe の場所、"
+                    "ログイン ID / パスワード、サーバー名を確認してください。", "SYM-002") from e
+            if "rc=5" in str(e):
+                raise ExtractError(f"SymNavi が RNE を開けませんでした: {rne_path}。{str(e)[-200:]}", "SYM-003") from e
+            raise
+
+    def wait_text(self, sec: int, limit: int, dialog: Dict[str, str], what: str = "SymNavi の結果を待っています") -> str:
+        text = f"{what}（{sec} 秒 / 上限 {limit} 秒）"
+        if sec >= SLOW_HINT_SEC:
+            # 旧 VBA では SIKALOT でも 15〜30 秒ほど。それを過ぎたら、止まっている可能性を知らせる
+            text += "。通常より時間がかかっています。タスクバーの SymNavi に確認画面が出ていないか見てください"
+        if dialog.get("text"):
+            text += "。" + dialog["text"]
+        return text
+
+    def _dde_direct(self, rne_path: Path, xls: Path, report, dialog: Dict[str, str],
+                    proc: Optional[subprocess.Popen]) -> None:
+        """Windows の DDE（DDEML）を直接使う。Excel は使わない。命令ごとに処理されたかが分かる。"""
+        def L(line: str) -> None:
+            log.info("  [dde] %s", line)
+
+        dead = lambda: proc is not None and proc.poll() is not None  # noqa: E731
+        try:
+            api = (self.dde_factory or dde.Win32Dde)()
+        except dde.DdeError as e:
+            raise ExtractError(str(e), "ENV-002") from e
+        limit = int(self.cfg.dde_timeout_sec)
+        connected = False
+        try:
+            # --- 接続（SymNavi の起動・ログインを待つ） ---
+            t0 = time.time()
+            while not api.connect(self.cfg.dde_app, self.cfg.dde_topic):
+                sec = time.time() - t0
+                if sec > self.cfg.startup_wait_sec or dead():
+                    L(f"connect failed sec={int(sec)} error={dde.err_name(api.last_error())}"
+                      f"{' symnavi_exited rc=' + str(proc.returncode) if dead() else ''}")
+                    raise ExtractError(
+                        f"SymNavi に接続できませんでした（{int(sec)} 秒）。SymNavi.exe の場所、"
+                        "ログイン ID / パスワード、サーバー名を確認してください。", "SYM-002")
+                L(f"connect wait sec={int(sec)} error={dde.err_name(api.last_error())}")
+                report(0.05, f"SymNavi のログインを待っています（{int(sec)} 秒）")
+                api.pump(1.0)
+            connected = True
+            L(f"connect ok sec={int(time.time() - t0)}")
+            report(0.12, "SymNavi に接続しました")
+
+            # --- RNE を開く ---
+            ok, _res, err = dde.execute_with_retry(api, f'[Open("{rne_path}")]', 60_000, self.cfg.startup_wait_sec,
+                                                   L, "open", dead)
+            if not ok:
+                raise ExtractError(f"SymNavi が RNE を開く命令を処理しませんでした（{dde.err_name(err)}）: {rne_path}",
+                                   "SYM-003")
+            report(0.18, f"RNE を開きました: {rne_path.name}")
+
+            # --- 保存（問い合わせの実行）。返るまで待つ。待つ間は別スレッドで経過を出す ---
+            ts = time.time()
+            stop = threading.Event()
+
+            def tick() -> None:
+                while not stop.wait(1.0):
+                    sec = int(time.time() - ts)
+                    report(0.22 + 0.30 * min(1.0, sec / max(1, limit)),
+                           self.wait_text(sec, limit, dialog, "SymNavi が問い合わせ・保存を実行しています"))
+
+            th = threading.Thread(target=tick, name="dde-tick", daemon=True)
+            th.start()
+            try:
+                ok, _res, err = dde.execute_with_retry(api, f'[Save("{xls}", "BIFF")]', limit * 1000,
+                                                       self.cfg.startup_wait_sec, L, "save", dead)
+            finally:
+                stop.set()
+                th.join(2)
+            if not ok and err != dde.EXECACKTIMEOUT:
+                raise ExtractError(f"SymNavi が保存の命令を処理しませんでした（{dde.err_name(err)}）。"
+                                   "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。", "SYM-004")
+
+            # --- ファイルができて大きさが落ち着くまで待つ ---
+            last, stable, last_echo = -1, 0, -5
+            while True:
+                size = xls.stat().st_size if xls.exists() else -1
+                stable = stable + 1 if size > 0 and size == last else 0
+                last = size
+                if stable >= 2:
+                    L(f"output ok via=file sec={int(time.time() - ts)}: {xls} ({size} bytes)")
+                    return
+                sec = int(time.time() - ts)
+                if sec - last_echo >= 5:
+                    L(f"wait sec={sec} limit={limit} file={size}")
+                    last_echo = sec
+                report(0.22 + 0.30 * min(1.0, sec / max(1, limit)), self.wait_text(sec, limit, dialog))
+                if sec > limit or dead():
+                    L(f"output missing after {sec}s: {xls}")
+                    raise ExtractError(
+                        f"SymNavi の結果が {limit} 秒たっても届きませんでした（{rne_path.name}）。保存先ファイルができていません。"
+                        "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
+                        "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004")
+                api.pump(1.0)
+        finally:
+            try:
+                if connected:
+                    ok, _res, err = api.execute("[Close()]", 10_000)
+                    L(f"cmd close {'ok' if ok else 'error=' + dde.err_name(err)}")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                api.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
         if not rne_path.exists():
@@ -299,63 +455,10 @@ class SymNaviExtractor(Extractor):
             self._wait_window(proc, watcher, report)
             watcher.start()
 
-            seen: Dict[str, str] = {}
-
-            def dde_line(line: str) -> None:
-                # symnavi_dde.vbs の出力を、画面に出す日本語と % に写す
-                kv = _kv(line)
-                if line.startswith("excel hwnd="):
-                    pid = winwatch.pid_of_hwnd(int(kv.get("hwnd", "0") or 0))
-                    if pid:
-                        excel["pid"] = pid
-                        _owned_pids.add(pid)
-                        log.info("ツールが使う Excel: pid=%d（終わったら必ず閉じる）", pid)
-                elif line.startswith("connect wait"):
-                    report(0.05, f"SymNavi のログインを待っています（{kv.get('sec', '?')} 秒）")
-                elif line.startswith("connect ok"):
-                    report(0.12, "SymNavi に接続しました")
-                elif line.startswith("cmd open ok"):
-                    report(0.18, f"RNE を開きました: {rne_path.name}")
-                elif line.startswith("cmd save"):
-                    report(0.22, "SymNavi が問い合わせを実行しています（結果を待っています）")
-                elif line.startswith("wait "):
-                    sec, limit = int(kv.get("sec", 0)), max(1, int(kv.get("limit", 1)))
-                    seen.update(kv)
-                    text = f"SymNavi の結果を待っています（{sec} 秒 / 上限 {limit} 秒）"
-                    if sec >= SLOW_HINT_SEC:
-                        # 旧 VBA では SIKALOT でも 15〜30 秒ほど。倍を超えたら、止まっている可能性を知らせる
-                        text += "。通常より時間がかかっています。タスクバーの SymNavi に確認画面が出ていないか見てください"
-                    if dialog["text"]:
-                        text += "。" + dialog["text"]
-                    report(0.22 + 0.30 * min(1.0, sec / limit), text)
-                elif line.startswith("found workbook"):
-                    report(0.55, "SymNavi の結果を Excel から受け取りました")
-                elif line.startswith("output ok"):
-                    report(0.58, "SymNavi の結果を受け取りました")
-                else:
-                    report(None, line)  # % は変えず文言だけ
-
-            report(0.05, "SymNavi に接続しています（ログイン待ち）")
-            try:
-                self.runner.run(VBS_DIR / "symnavi_dde.vbs",
-                                [self.cfg.dde_app, self.cfg.dde_topic, str(rne_path), str(xls),
-                                 str(self.cfg.startup_wait_sec), str(self.cfg.dde_timeout_sec),
-                                 self.cfg.sheet_name],
-                                on_line=dde_line)
-            except ExtractError as e:
-                if "rc=6" in str(e):
-                    raise ExtractError(
-                        f"SymNavi の結果が {self.cfg.dde_timeout_sec} 秒たっても届きませんでした（{rne_path.name}）。"
-                        "保存先ファイルも、Excel のブックもできていません。"
-                        "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
-                        "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004") from e
-                if "rc=4" in str(e):
-                    raise ExtractError(
-                        f"SymNavi に接続できませんでした（{self.cfg.startup_wait_sec} 秒）。SymNavi.exe の場所、"
-                        "ログイン ID / パスワード、サーバー名を確認してください。", "SYM-002") from e
-                if "rc=5" in str(e):
-                    raise ExtractError(f"SymNavi が RNE を開けませんでした: {rne_path}。{str(e)[-200:]}", "SYM-003") from e
-                raise
+            if self.cfg.dde_client == "excel":
+                self._dde_via_excel(rne_path, xls, report, dialog, excel)
+            else:
+                self._dde_direct(rne_path, xls, report, dialog, proc)
             if not xls.exists() or xls.stat().st_size == 0:
                 raise ExtractError(f"SymNavi の保存結果がありません: {xls}", "SYM-004")
             log.info("xls 取得: %s (%d bytes)", xls, xls.stat().st_size)
