@@ -139,10 +139,18 @@ class Win32Dde:
             self.u.DdeUninitialize(self.inst)
 
 
-def execute_with_retry(api: Any, command: str, timeout_ms: int, busy_retry_sec: float,
+RETRY_ERRORS = (BUSY, NOTPROCESSED)
+
+
+def execute_with_retry(api: Any, command: str, timeout_ms: int, retry_sec: float,
                        log_line: Callable[[str], None], name: str,
-                       cancel: Optional[Callable[[], bool]] = None) -> Tuple[bool, int, int]:
-    """命令を送る。「忙しい」と言われたら busy_retry_sec まで 1 秒おきに送り直す（ログイン中など）。"""
+                       cancel: Optional[Callable[[], bool]] = None,
+                       on_retry: Optional[Callable[[int, float, str], None]] = None) -> Tuple[bool, int, int]:
+    """命令を送る。「忙しい」「処理しない」と返されたら retry_sec まで 1 秒おきに送り直す。
+
+    実機の SymNavi は、起動して「Navigator クライアント」の小窓を出した直後（ログイン中とみられる）は
+    命令を NOTPROCESSED で断る。旧 VBA（Excel 経由）ではこの返事が見えず、受け付けられたように見えていた。
+    """
     t0 = time.time()
     tries = 0
     while True:
@@ -150,12 +158,15 @@ def execute_with_retry(api: Any, command: str, timeout_ms: int, busy_retry_sec: 
         ts = time.time()
         ok, res, err = api.execute(command, timeout_ms)
         took = time.time() - ts
+        waited = time.time() - t0
         if ok:
-            log_line(f"cmd {name} ok sec={took:.1f} tries={tries} flags=0x{res:04X}")
+            log_line(f"cmd {name} ok sec={took:.1f} tries={tries} waited={waited:.1f} flags=0x{res:04X}")
             return ok, res, err
-        if err == BUSY and time.time() - t0 < busy_retry_sec and not (cancel and cancel()):
-            log_line(f"cmd {name} busy tries={tries} (retry)")
+        if err in RETRY_ERRORS and waited < retry_sec and not (cancel and cancel()):
+            log_line(f"cmd {name} {err_name(err).lower()} tries={tries} waited={waited:.1f} (retry)")
+            if on_retry:
+                on_retry(tries, waited, err_name(err))
             api.pump(1.0)
             continue
-        log_line(f"cmd {name} error={err_name(err)} sec={took:.1f} tries={tries}")
+        log_line(f"cmd {name} error={err_name(err)} sec={took:.1f} tries={tries} waited={waited:.1f}")
         return ok, res, err

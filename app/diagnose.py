@@ -177,12 +177,15 @@ def _fmt_size(n: Any) -> str:
 
 
 def _events_for(rec: Dict[str, Any], item: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """その出力を処理していた間のログ行（次の出力の開始まで）。"""
+    """その出力を処理していた間のログ行。行に出力名が付いていればそれで、無い古い記録は時刻で分ける。"""
+    events = rec.get("events", [])
+    if any("item" in e for e in events):
+        return [e for e in events if e.get("item") == item.get("output")]
     items = rec.get("items", [])
     t0 = item.get("t", 0)
     nxt = [i.get("t", 0) for i in items if i.get("t", 0) > t0]
     t1 = min(nxt) if nxt else float("inf")
-    return [e for e in rec.get("events", []) if t0 - 0.5 <= e.get("t", 0) < t1]
+    return [e for e in events if t0 <= e.get("t", 0) < t1]
 
 
 _DDE_TAGS = ("[symnavi_dde] ", "[dde] ")
@@ -218,10 +221,16 @@ def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
         busy = [l for l in dde if l.startswith(f"cmd {name} busy")]
         if busy:
             facts.append(f"{label}: SymNavi が「忙しい」と {len(busy)} 回返した（ログイン中・処理中の疑い）")
+        refused = [l for l in dde if l.startswith(f"cmd {name} notprocessed")]
+        if refused:
+            facts.append(f"{label}: SymNavi が「処理しない」と {len(refused)} 回返したので送り直した"
+                         f"（最後は送り始めから {_kv(refused[-1]).get('waited', '?')} 秒）")
         for l in dde:
             if l.startswith(f"cmd {name} ok"):
                 kv = _kv(l)
                 took = f"、{kv['sec']} 秒で返答" if "sec" in kv else ""
+                if kv.get("tries", "1") != "1":
+                    took += f"（{kv['tries']} 回目、送り始めから {kv.get('waited', '?')} 秒）"
                 facts.append(f"{label}: 受け付けられた{took}")
             if l.startswith(f"cmd {name} error"):
                 facts.append(f"{label}: 処理されなかった（{l[len(f'cmd {name} error'):].strip(' =')}）")

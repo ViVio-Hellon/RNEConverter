@@ -140,6 +140,19 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
     if enabled and found == 0 and rne_dir_ok:
         _add(out, "error", "RNE", f"有効な RNE が 1 つも見つかりません。RNE フォルダを確認してください: {rne_dir}")
 
+    # 見えない Excel（以前の Excel 経由の実行で残ったもの）。SymNavi や Excel 経由の連携を邪魔することがある
+    if sys.platform == "win32":
+        try:
+            from ..extract.winwatch import hidden_excel_pids
+            hidden = _within(hidden_excel_pids)
+        except (_TimedOut, Exception):  # noqa: BLE001
+            hidden = []
+        if hidden:
+            out.append({"level": "warn", "item": "Excel",
+                        "message": f"画面の無い（見えない）Excel が {len(hidden)} 個残っています（pid {', '.join(map(str, hidden))}）。"
+                                   "以前の実行（Excel 経由）の残りとみられます。終了させてから実行してください",
+                        "action": "close_hidden_excel"})
+
     # ログ（書けなくても実行はできる。この PC に書く）
     if s.log.dir:
         log_dir = Path(s.log.dir)

@@ -438,6 +438,11 @@ def make_handler(app: WebApp):
                     only = data.get("only") or None
                     code, body = app.start_run(only, started_by=self.headers.get("X-Tab-Id", ""))
                     return self._json(code, body)
+                if u.path == "/api/excel/close-hidden":
+                    if app.state.running:
+                        return self._json(409, {"error": "実行中は終了させられません（実行で使っている Excel かもしれないため）"})
+                    from ..extract.winwatch import close_hidden_excel
+                    return self._json(200, close_hidden_excel())
                 if u.path == "/api/cancel":
                     return self._json(200, app.cancel())
                 if u.path == "/api/shutdown":

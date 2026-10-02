@@ -96,9 +96,11 @@ _sleep = _time.sleep
 class FakeDde:
     """Windows の DDE の代わり。connect_fail 回は接続に失敗し、save_results の順に保存の結果を返す。"""
 
-    def __init__(self, xls_writer=None, connect_fail=0, save_results=((True, dde.DDE_FACK, 0),)):
+    def __init__(self, xls_writer=None, connect_fail=0, save_results=((True, dde.DDE_FACK, 0),),
+                 open_results=((True, dde.DDE_FACK, 0),)):
         self.connect_fail = connect_fail
         self.save_results = list(save_results)
+        self.open_results = list(open_results)
         self.commands = []
         self.xls_writer = xls_writer
         self.closed = False
@@ -120,6 +122,8 @@ class FakeDde:
             if r[0] and self.xls_writer:
                 self.xls_writer(command)
             return r
+        if command.startswith("[Open("):
+            return self.open_results.pop(0) if len(self.open_results) > 1 else self.open_results[0]
         return True, dde.DDE_FACK, 0
 
     def pump(self, seconds):
@@ -161,13 +165,33 @@ class DirectDdeTest(SymNaviExtractTest):
         self.assertTrue(any("cmd save busy" in l for l in cm.output))
         self.assertTrue(any("cmd save ok" in l and "tries=3" in l for l in cm.output))
 
-    def test_not_processed_is_reported(self):
+    def test_not_processed_is_retried_then_reported(self):
         fake = FakeDde(self.writer, save_results=[(False, 0, dde.NOTPROCESSED)])
         with self.assertRaises(ExtractError) as cm:
-            self.extract(FakeRunner([]), dde_client="python", fake=fake)
+            self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=1)
         self.assertEqual(cm.exception.code, "SYM-004")
         self.assertIn("NOTPROCESSED", str(cm.exception))
+        self.assertGreater(sum(1 for c in fake.commands if c.startswith("[Save(")), 1)   # 送り直した
         self.assertEqual(fake.commands[-1], "[Close()]")
+
+    def test_open_refused_while_starting_then_accepted(self):
+        # 実機: 起動直後（ログイン中とみられる）は開く命令を NOTPROCESSED で断る
+        refused = (False, 0, dde.NOTPROCESSED)
+        fake = FakeDde(self.writer, open_results=[refused, refused, (True, dde.DDE_FACK, 0)])
+        with self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            tsv, calls = self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=30)
+        self.assertTrue(tsv.exists())
+        self.assertEqual(sum(1 for c in fake.commands if c.startswith("[Open(")), 3)
+        self.assertTrue(any("cmd open notprocessed tries=1" in l for l in cm.output))
+        self.assertTrue(any("cmd open ok" in l and "tries=3" in l for l in cm.output))
+        self.assertTrue(any(t.startswith("SymNavi の準備ができるのを待っています") for _, t in calls))
+
+    def test_open_never_accepted(self):
+        fake = FakeDde(self.writer, open_results=[(False, 0, dde.NOTPROCESSED)])
+        with self.assertRaises(ExtractError) as cm:
+            self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=1)
+        self.assertEqual(cm.exception.code, "SYM-003")
+        self.assertIn("送り直しても", str(cm.exception))
 
     def test_no_file_times_out_with_guidance(self):
         fake = FakeDde(None)   # 受け付けたがファイルを作らない（実機で起きたこと）

@@ -249,7 +249,19 @@
       if (!r.ok) { ul.appendChild(el("li", "muted", r.data.error || "確認できません")); return; }
       const label = { ok: "OK", warn: "注意", error: "要対応" };
       r.data.checks.forEach((c) => {
-        const li = el("li"); li.append(el("span", "lv lv-" + c.level, label[c.level] || c.level), el("span", "it", c.item), el("span", "msg", c.message));
+        const li = el("li"); const msg = el("span", "msg", c.message);
+        if (c.action === "close_hidden_excel") {
+          const b = el("button", "btn btn-small", "見えない Excel を終了"); b.type = "button"; b.style.marginLeft = "8px";
+          b.addEventListener("click", async () => {
+            if (!window.confirm("画面の無い Excel を終了させます。\n他のツールが裏で Excel を使っていないことを確かめてから押してください。")) return;
+            b.disabled = true;
+            const r = await api("/api/excel/close-hidden", { method: "POST", body: {} });
+            toast(r.ok ? `見えない Excel を ${r.data.closed} 個終了しました${r.data.failed ? `（${r.data.failed} 個は終了できませんでした）` : ""}` : (r.data.error || "終了できませんでした"));
+            loadChecks();
+          });
+          msg.appendChild(b);
+        }
+        li.append(el("span", "lv lv-" + c.level, label[c.level] || c.level), el("span", "it", c.item), msg);
         ul.appendChild(li);
       });
       st.blocking = r.data.checks.some((c) => c.level === "error");

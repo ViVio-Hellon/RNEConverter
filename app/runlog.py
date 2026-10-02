@@ -170,6 +170,7 @@ class RunRecorder(logging.Handler):
         self.dropped = 0
         self._lock = threading.Lock()
         self.items: Dict[str, Dict[str, Any]] = {}
+        self.current = ""
         self.rec: Dict[str, Any] = {
             "schema": SCHEMA, "run_id": self.run_id, "host": host_name(), "user": user_name(),
             "version": __version__, "trigger": trigger, "started_by": started_by,
@@ -241,6 +242,8 @@ class RunRecorder(logging.Handler):
         except Exception:  # noqa: BLE001
             return
         ev = {"t": round(record.created - self.t0, 2), "lv": record.levelname, "src": record.name, "msg": msg[:2000]}
+        if self.current:
+            ev["item"] = self.current   # どの出力を処理していた時の行か（なぜなぜで行を取り違えない）
         if record.exc_info and record.levelno >= logging.ERROR:
             try:
                 ev["exc"] = "".join(traceback.format_exception(*record.exc_info))[-3000:]
@@ -262,6 +265,7 @@ class RunRecorder(logging.Handler):
             it["rne_file"] = _file_info(rne_path)
         self.rec["items"].append(it)
         self.items[entry.output] = it
+        self.current = entry.output
         return it
 
     def phase(self, output: str, name: str, text: str = "") -> None:

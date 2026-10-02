@@ -48,6 +48,9 @@ def _apis():  # type: ignore[no-untyped-def]
                                                    ctypes.POINTER(wintypes.DWORD)]
         k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
+                                               wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+        user32.SendMessageTimeoutW.restype = ctypes.c_size_t
         _API.update(user32=user32, k32=k32)
     return _API["user32"], _API["k32"]
 
@@ -120,6 +123,40 @@ def pid_of_hwnd(hwnd: int) -> int:
     return int(pid.value)
 
 
+def hidden_excel_pids() -> List[int]:
+    """画面の無い（見えない）EXCEL.EXE の PID。以前の実行（Excel 経由）で残ったものなど。"""
+    if not available():
+        return []
+    import csv
+    import subprocess
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq EXCEL.EXE", "/FO", "CSV", "/NH"], capture_output=True,
+                             timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except Exception:  # noqa: BLE001
+        return []
+    pids = []
+    for row in csv.reader(out.decode("cp932", errors="replace").splitlines()):
+        if len(row) > 1 and row[0].lower() == "excel.exe" and row[1].isdigit():
+            pids.append(int(row[1]))
+    with_window = {int(w["pid"]) for w in list_windows()
+                   if os.path.basename(str(w.get("exe") or "")).lower() == "excel.exe" and w.get("class") == "XLMAIN"}
+    return [p for p in pids if p not in with_window]
+
+
+def close_hidden_excel() -> Dict[str, object]:
+    """見えない Excel を終了させる（画面からの操作で、確認のあとに呼ぶ）。"""
+    import subprocess
+    pids = hidden_excel_pids()
+    closed, failed = [], []
+    for pid in pids:
+        r = subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        (closed if r.returncode == 0 else failed).append(pid)
+    if pids:
+        log.warning("見えない Excel を終了させました: 終了 %s / 失敗 %s", closed, failed)
+    return {"closed": len(closed), "failed": len(failed), "pids": closed}
+
+
 def excel_with_window() -> Optional[int]:
     """画面（XLMAIN）のある Excel の数。tasklist の EXCEL.EXE 数より少なければ、見えない Excel が残っている。"""
     if not available():
@@ -128,18 +165,65 @@ def excel_with_window() -> Optional[int]:
                 if os.path.basename(str(w.get("exe") or "")).lower() == "excel.exe" and w.get("class") == "XLMAIN"})
 
 
-def describe(w: Dict[str, object]) -> str:
+# 小窓の中身として読む部品（文字の表示とボタン）。入力欄（Edit）はパスワードがあり得るので読まない
+_TEXT_CLASSES = ("static", "button")
+
+
+def child_texts(hwnd: int, limit: int = 12) -> List[str]:
+    """小窓の中の文字（ラベル・ボタン）。応答しない窓で止まらないよう、1 部品 0.2 秒まで。"""
+    if not available() or not hwnd:
+        return []
+    import ctypes
+    from ctypes import wintypes
+    user32, _k = _apis()
+    found: List[str] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(h, _lp):  # type: ignore[no-untyped-def]
+        try:
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(h, cls, 64)
+            if cls.value.lower() not in _TEXT_CLASSES or not user32.IsWindowVisible(h):
+                return True
+            buf = ctypes.create_unicode_buffer(256)
+            res = ctypes.c_size_t(0)
+            if user32.SendMessageTimeoutW(h, 0x000D, 256, ctypes.cast(buf, ctypes.c_void_p), 0x0002, 200,
+                                          ctypes.byref(res)):   # WM_GETTEXT, SMTO_ABORTIFHUNG
+                t = " ".join(buf.value.replace("&", "").split())[:80]
+                if t and t not in found:
+                    found.append(t)
+        except Exception:  # noqa: BLE001
+            pass
+        return len(found) < limit
+
+    try:
+        user32.EnumChildWindows(wintypes.HWND(hwnd), cb, 0)
+    except Exception:  # noqa: BLE001
+        return found
+    return found
+
+
+def describe(w: Dict[str, object], mask: Optional[List[str]] = None) -> str:
     kind = "小窓" if w.get("class") == DIALOG_CLASS else "画面"
     state = "、最小化" if w.get("iconic") else ""
     exe = os.path.basename(str(w.get("exe") or "")) or "?"
-    return f"{kind}「{w.get('title') or '（題名なし）'}」({exe} pid={w.get('pid')} class={w.get('class')}{state})"
+    text = f"{kind}「{w.get('title') or '（題名なし）'}」({exe} pid={w.get('pid')} class={w.get('class')}{state})"
+    texts = w.get("texts") or []
+    if texts:
+        text += " 中身: " + " / ".join(f"「{t}」" for t in texts)   # type: ignore[union-attr]
+    for m in mask or []:
+        if m and len(m) >= 2:
+            text = text.replace(m, "<伏せ字>")
+    return text
 
 
 class WindowWatcher:
     """SymNavi / Excel の画面の出入りをログに書く。小窓が出たら on_dialog で知らせる。"""
 
     def __init__(self, symnavi_exe: str, interval: float = 1.0,
-                 on_dialog: Optional[Callable[[Dict[str, object]], None]] = None) -> None:
+                 on_dialog: Optional[Callable[[Dict[str, object]], None]] = None,
+                 mask: Optional[List[str]] = None) -> None:
+        self.mask = [m for m in (mask or []) if m]
         self.sym_dir = os.path.normcase(os.path.dirname(os.path.abspath(symnavi_exe))) if symnavi_exe else ""
         self.interval = interval
         self.on_dialog = on_dialog
@@ -157,12 +241,16 @@ class WindowWatcher:
         return os.path.basename(str(w.get("exe") or "")).lower() == "excel.exe"
 
     def snapshot(self) -> List[Dict[str, object]]:
-        return [w for w in list_windows() if self.is_symnavi(w) or self.is_excel(w)]
+        out = [w for w in list_windows() if self.is_symnavi(w) or self.is_excel(w)]
+        for w in out:
+            if w.get("class") == DIALOG_CLASS:
+                w["texts"] = child_texts(int(w["hwnd"]))   # 小窓が何を言っているか
+        return out
 
     def poll(self) -> List[Dict[str, object]]:
         """1 回見る。変化をログに書き、今の対象画面を返す。"""
         now = self.snapshot()
-        cur = {int(w["hwnd"]): describe(w) for w in now}
+        cur = {int(w["hwnd"]): describe(w, self.mask) for w in now}
         for hwnd, text in cur.items():
             if self._seen.get(hwnd) != text:
                 who = "SymNavi" if any(self.is_symnavi(w) for w in now if int(w["hwnd"]) == hwnd) else "Excel"

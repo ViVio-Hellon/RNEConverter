@@ -358,11 +358,19 @@ class SymNaviExtractor(Extractor):
             report(0.12, "SymNavi に接続しました")
 
             # --- RNE を開く ---
+            def open_retry(tries: int, waited: float, why: str) -> None:
+                report(0.12 + 0.05 * min(1.0, waited / max(1, self.cfg.startup_wait_sec)),
+                       f"SymNavi の準備ができるのを待っています（開く命令を送り直し中 {int(waited)} 秒 / "
+                       f"{self.cfg.startup_wait_sec} 秒）" + (f"。{dialog['text']}" if dialog.get("text") else ""))
+
             ok, _res, err = dde.execute_with_retry(api, f'[Open("{rne_path}")]', 60_000, self.cfg.startup_wait_sec,
-                                                   L, "open", dead)
+                                                   L, "open", dead, on_retry=open_retry)
             if not ok:
-                raise ExtractError(f"SymNavi が RNE を開く命令を処理しませんでした（{dde.err_name(err)}）: {rne_path}",
-                                   "SYM-003")
+                raise ExtractError(
+                    f"SymNavi が RNE を開く命令を {self.cfg.startup_wait_sec} 秒送り直しても処理しませんでした"
+                    f"（{dde.err_name(err)}）: {rne_path}。SymNavi の画面（タスクバーの「Navigator クライアント」）に"
+                    "何が出ているか見てください。ログインに時間がかかるなら、設定 → 参照先 → 詳細 の「起動待ち秒数」を増やしてください。",
+                    "SYM-003")
             report(0.18, f"RNE を開きました: {rne_path.name}")
 
             # --- 保存（問い合わせの実行）。返るまで待つ。待つ間は別スレッドで経過を出す ---
@@ -442,11 +450,17 @@ class SymNaviExtractor(Extractor):
 
         def on_dialog(w: Dict[str, object]) -> None:
             # SymNavi / Excel が小窓（確認・エラー・入力）を出した。止まっている原因の筆頭なので画面にも出す
-            dialog["text"] = (f"{'SymNavi' if watcher.is_symnavi(w) else 'Excel'} に小窓「{w.get('title') or '題名なし'}」が"
-                              "出ています。タスクバーから開いて内容を確認してください")
+            inside = " / ".join(str(t) for t in (w.get("texts") or [])[:4])   # type: ignore[union-attr]
+            text = (f"{'SymNavi' if watcher.is_symnavi(w) else 'Excel'} に小窓「{w.get('title') or '題名なし'}」"
+                    + (f"（{inside}）" if inside else "") + "が出ています。タスクバーから開いて内容を確認してください")
+            for m in watcher.mask:
+                if len(m) >= 2:
+                    text = text.replace(m, "<伏せ字>")
+            dialog["text"] = text
             report(None, dialog["text"])
 
-        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=on_dialog)
+        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=on_dialog,
+                                         mask=[self.cred.get("id", ""), self.cred.get("pass", "")])
         try:
             report(0.02, "SymNavi を起動しています")
             if winwatch.available():

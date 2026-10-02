@@ -256,6 +256,28 @@ class WebServerTest(unittest.TestCase):
         code, _ = self.tab1.call("/api/settings", body=f)
         self.assertEqual(code, 400)
 
+    def test_close_hidden_excel(self):
+        from app.extract import winwatch
+        with mock.patch.object(winwatch, "close_hidden_excel", lambda: {"closed": 2, "failed": 0, "pids": [1, 2]}):
+            code, r = self.tab1.call("/api/excel/close-hidden", body={})
+            self.assertEqual((code, r["closed"]), (200, 2))
+            self.slow = 0.6
+            self.tab1.call("/api/run", body={})
+            code, r = self.tab2.call("/api/excel/close-hidden", body={})
+            self.assertEqual(code, 409)                      # 実行中は終了させない
+        self.wait_done(self.tab1)
+
+    def test_hidden_excel_check_has_action(self):
+        from app.extract import winwatch
+        from app.web import checks
+        with mock.patch.object(checks.sys, "platform", "win32"), \
+             mock.patch.object(winwatch, "hidden_excel_pids", lambda: [111, 222]):
+            from app.config import load_settings
+            out = checks.run_checks(load_settings(self.root, self.paths.base))
+        ex = [c for c in out if c["item"] == "Excel"]
+        self.assertEqual(ex[0]["action"], "close_hidden_excel")
+        self.assertIn("2 個", ex[0]["message"])
+
     def test_log_since(self):
         _, s = self.tab1.call("/api/status?since=0")
         seq = s["log_seq"]

@@ -265,6 +265,17 @@ class DiagnoseTest(unittest.TestCase):
         self.assertIn("直接（Excel を使わない）", text)
         self.assertIn("「忙しい」と 1 回", text)
         self.assertIn("保存の指示: 処理されなかった（NOTPROCESSED", text)
+        ev2 = [{"t": 1, "lv": "INFO", "src": "x", "msg": "  [dde] cmd open notprocessed tries=1 waited=0.0 (retry)"},
+               {"t": 9, "lv": "INFO", "src": "x", "msg": "  [dde] cmd open ok sec=0.1 tries=8 waited=7.2 flags=0x8000"}]
+        text2 = "\n".join(diagnose.symnavi_facts(ev2))
+        self.assertIn("「処理しない」と 1 回返したので送り直した", text2)
+        self.assertIn("受け付けられた、0.1 秒で返答（8 回目、送り始めから 7.2 秒）", text2)
+
+    def test_events_are_split_by_item(self):
+        rec = {"items": [{"output": "A", "t": 0}, {"output": "B", "t": 3}],
+               "events": [{"t": 2.99, "item": "A", "msg": "a"}, {"t": 3.0, "item": "A", "msg": "a-last"},
+                          {"t": 3.0, "item": "B", "msg": "b"}]}
+        self.assertEqual([e["msg"] for e in diagnose._events_for(rec, rec["items"][1])], ["b"])
 
     def test_cancel_during_extract_shows_wait_candidates(self):
         causes = [c["cause"] for c in diagnose._candidates("CAN-001", "extract")]
