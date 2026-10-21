@@ -19,7 +19,7 @@
     "dde_timeout_sec": 120,
     "dde_client": "python",
     "save_format": "TXT",
-    "save_dir": "{APP_ROOT}/work"
+    "save_dir": "{DATA}/work"
   },
   "cscript": {
     "path": "C:\\Windows\\System32\\cscript.exe",
@@ -50,7 +50,7 @@
     "min_size_bytes": 90000
   },
   "log": {
-    "dir": "{LOCALAPPDATA}/logs",
+    "dir": "{DATA}/logs",
     "keep_days": 90,
     "debug": false
   }

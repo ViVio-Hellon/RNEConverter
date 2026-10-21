@@ -27,7 +27,7 @@ const check = (name, ok, detail = "") => { results.push(ok); console.log((ok ? "
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("file://" + path.join(real, "loading.html"));
-  const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), PYTHONIOENCODING: "utf-8" };
+  const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), PYTHONIOENCODING: "utf-8" };
   const server = spawn(PY, [path.join(DIR, "app", "start_app.py"), "--no-browser"], { env, cwd: path.join(DIR, "app") });
   server.stdout.on("data", () => {}); server.stderr.on("data", () => {});
   try {

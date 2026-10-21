@@ -215,3 +215,19 @@ input.changed,select.changed{border-color:var(--warn)!important;background:var(-
 .pass-state.ng{color:var(--err);background:var(--err-soft);border-color:var(--err)}
 .pass-state.warn{color:var(--warn);background:var(--warn-soft);border-color:var(--warn)}
 input.pass-registered::placeholder{color:var(--ok);opacity:1;letter-spacing:.05em}
+
+/* ---- 入力と出力（必要なもの） ---- */
+.req{display:flex;flex-direction:column;gap:8px;min-width:0}
+.req-head{margin:0;font-weight:700}
+.req-head.ok{color:var(--ok)} .req-head.ng{color:var(--err)}
+.req-sub{font-size:13px;margin:4px 0 0}
+.req-table{width:100%;border-collapse:collapse;font-size:13px}
+.req-table th,.req-table td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.req-table tbody th{font-weight:400;color:var(--muted);white-space:nowrap;width:1%}
+.req-table thead th{font-weight:400;color:var(--muted);font-size:12px}
+.req-table td.mono{font-family:Consolas,"BIZ UDGothic",monospace;font-size:12px;overflow-wrap:anywhere}
+.req-table td .lv{white-space:nowrap}
+.req-table tr.off td{opacity:.6}
+.req-io{min-width:560px}
+.req-io td:first-child{white-space:nowrap}
+.req-table td.hint{white-space:nowrap}

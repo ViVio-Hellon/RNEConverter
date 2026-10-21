@@ -43,9 +43,8 @@
 <section class="panel" data-panel="run" id="panel-run">
   <div class="grid2">
     <div class="card">
-      <h2>いまの設定</h2>
-      <dl class="kv" id="summary"></dl>
-      <p class="hint">変更は「設定」タブで行います。</p>
+      <div class="card-head"><h2>入力と出力</h2><button type="button" class="btn btn-small" id="btn-req-edit">設定を開く</button></div>
+      <div id="req-run" class="req"><p class="muted">確認中…</p></div>
     </div>
     <div class="card">
       <div class="card-head">
@@ -141,6 +140,11 @@
 
 <!-- ===================== 設定 ===================== -->
 <section class="panel" data-panel="settings" id="panel-settings" hidden>
+  <div class="card">
+    <div class="card-head"><h2>必要なもの（保存済みの設定で確認）</h2><button type="button" class="btn btn-small" id="btn-req-refresh">確認し直す</button></div>
+    <div id="req-settings" class="req"><p class="muted">確認中…</p></div>
+    <p class="hint" id="req-where"></p>
+  </div>
   <form id="settings-form" autocomplete="off">
   <div class="card">
     <h2>出力先</h2>
@@ -224,7 +228,7 @@
       <label for="f-log_dir">ログの保存先フォルダ</label>
       <div class="with-btn"><input id="f-log_dir" data-k="log.dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="log.dir" data-pick-kind="dir">選ぶ…</button></div>
       <p class="hint" id="log-dir-resolved"></p>
-      <p class="hint">テキストログ（rneconverter_&lt;PC名&gt;_&lt;日付&gt;.log）と、実行ごとの記録（runs フォルダ。「履歴」タブで見るもの）をここに置きます。共有フォルダにすると全 PC の履歴を 1 か所で見られます（ファイル名に PC 名が入るので混ざりません）。届かない間はこの PC に書き、届くようになったら戻ります。{LOCALAPPDATA} はこの PC のユーザー領域です。</p>
+      <p class="hint">テキストログ（rneconverter_&lt;PC名&gt;_&lt;日付&gt;.log）と、実行ごとの記録（runs フォルダ。「履歴」タブで見るもの）をここに置きます。共有フォルダにすると全 PC の履歴を 1 か所で見られます（ファイル名に PC 名が入るので混ざりません）。届かない間はこの PC に書き、届くようになったら戻ります。{DATA} はデータの場所（C:\Users\&lt;利用者&gt;\RNEConverter）です。</p>
     </div>
     <div class="row3">
       <div class="field"><label for="f-log_keep">保持日数（過ぎたこの PC の分を消す）</label><input id="f-log_keep" data-k="log.keep_days" type="number" min="1" max="3650"></div>

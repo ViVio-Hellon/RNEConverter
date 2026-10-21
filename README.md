@@ -17,7 +17,7 @@ Python (標準ライブラリ)
   ├─ transform ─── 列型を推定（日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）
   ├─ sqlite3 ───── ローカル work に <出力名>.sqlite3 を生成（1 トランザクション、_meta 付き）
   ├─ publisher ─── 共有フォルダへ tmp コピー → os.replace で差し替え（失敗時は世代ファイル + ポインタ）
-  └─ logging ───── ログの保存先（設定で指定。既定 %LOCALAPPDATA%\RNEConverter\logs）にテキストログと実行記録
+  └─ logging ───── ログの保存先（設定で指定。既定 <データの場所>\logs）にテキストログと実行記録
 ```
 
 ## フォルダ構成
@@ -30,7 +30,7 @@ RNEConverter/
 ├─ app/
 │  ├─ main.py           実行フロー
 │  ├─ config.py         設定読込・検証
-│  ├─ paths.py          %LOCALAPPDATA% 配置
+│  ├─ paths.py          データの場所（%USERPROFILE%\RNEConverter）
 │  ├─ locking.py        多重起動防止（ローカル / 共有）
 │  ├─ backup.py         旧 Ms1 のバックアップ
 │  ├─ progress.py       進捗表示（tkinter / コンソール）
@@ -48,7 +48,11 @@ RNEConverter/
 └─ docs/                解析ドキュメント
 ```
 
-ユーザー別ローカル領域 `%LOCALAPPDATA%\RNEConverter\` に runtime（ロック、last_run.json）、logs（ログの保存先の既定。保存先に届かない間の書き先）、work（一時 xls/tsv/sqlite3）、backup（配布した sqlite3 の控え）、config（credentials.json）を置きます。
+**データの場所** `C:\Users\<利用者>\RNEConverter\`（環境変数 `RNE_CONVERTER_HOME` で変更可）に、config（画面で変えた設定 settings.json・RNE 一覧 rne_list.json・credentials.json）、runtime（ロック、last_run.json、待機画面）、logs（ログと実行記録）、work（SymNavi の一時ファイル）、backup（配布した sqlite3 の控え）を置きます。
+
+- **ツールのフォルダを新しい版に入れ替えても、設定・認証・ログは消えません。** ツールのフォルダの `config/` は既定値だけで、画面で変えた項目はデータの場所の `config/settings.json` に差分として残ります（新しい版で既定値が変わっても、変えていない項目には新しい既定値が効く）。
+- `%LOCALAPPDATA%` は使いません。Microsoft Store 版の Python はそこに作ったファイルを Python 専用の場所に隠すため、SymNavi・ブラウザ・エクスプローラーから見えなかった（記録が「見つかりません」、待機画面が止まる、SymNavi が保存できない、の原因）。以前 `%LOCALAPPDATA%\RNEConverter` にあった認証・ログ・記録・控えは、初回の起動で写します。
+- 何が必要で、何が作られるかは、実行タブの「入力と出力」と設定タブの「必要なもの」で一覧できます（RNE ファイルの場所と有無、SymNavi.exe、ログイン、出力先に書けるか、RNE ごとに作られるファイル）。
 
 ## セットアップ
 
@@ -59,7 +63,7 @@ RNEConverter/
 4. SymNavi の ID / パスワードを登録する。どれか 1 つでよい。
    - `Start.vbs` で画面を開き「設定」タブ →「認証」に入力して「保存」
    - `start.bat` を実行すると、未登録ならその場で聞かれる（パスワードは画面に出ない）
-   - `config/credentials.example.json` を `%LOCALAPPDATA%\RNEConverter\config\credentials.json` にコピーして値を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）
+   - `config/credentials.example.json` を `<データの場所>\config\credentials.json` にコピーして値を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）
 5. `start.bat --check-config` で設定を検証する。
 
 ## 実行（ブラウザの画面）
@@ -73,7 +77,7 @@ RNEConverter/
 - **Start.vbs と start.bat の違い**: Start.vbs は先に待機画面を開き、待機画面が起動を見届けてから画面に移る（Python 自身はブラウザを開かない）。start.bat は Python が起動後に自分でブラウザを開く。どちらも、すでに画面が動いていれば新しく起動せずにその画面を開く。**動いている画面が古い版**（フォルダを入れ替えた後など）なら、古い画面を終了させて新しい版で起動し直す（実行中なら入れ替えない）。画面右上の `v0.2.0 (xxxxxxxx)` の括弧内が中身の指紋（build）で、ログ・実行記録にも残る。
 - 診断: `start.bat`（同じ画面を開き、コンソールにもログを出す）。`start.bat --run` で画面なしにすぐ実行、`--only SIKAHIKI` で 1 本だけ、`--check-config` で設定の検証だけ。
 - 終了: 画面右上の「ツールを終了」、または `stop.bat`。画面から 30 分問い合わせが無く、実行もしていなければ自動で終わる（`settings.json` の `server.idle_exit_minutes`）。
-- 終了コード（start.bat --run）: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は履歴タブ、またはログの保存先（既定 `%LOCALAPPDATA%\RNEConverter\logs\`）。
+- 終了コード（start.bat --run）: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は履歴タブ、またはログの保存先（既定 `<データの場所>\logs\`）。
 
 ### 複数タブ・2 重起動・放置の扱い
 
@@ -92,7 +96,7 @@ RNEConverter/
 
 ### 実行が「SymNavi の結果を待っています」で止まって見える時
 
-SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。SymNavi は起動直後（「Navigator クライアント」の小窓が出ている間）は命令を断るので、「忙しい」「処理しない」と返された時は、起動待ち秒数（設定 → 参照先 → 詳細）まで 1 秒おきに送り直します。SymNavi の小窓に出ている文字（ラベル・ボタン）もログに残します。SymNavi の「起動画面」（新規 / 開く / キャンセル）が出ていた時は、自動で「キャンセル」を押します（SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります）。SymNavi は普通に閉じます（強制終了するとサーバに接続が残り、しばらく次のログインができないことがあるため）。SymNavi 本体の調査結果は `docs/02_Navigator調査.md` にあります。保存は既定で **タブ区切りテキスト**（`%LOCALAPPDATA%\RNEConverter\work\<出力名>.txt`）で頼み、できて大きさが落ち着くまで待ってから Python で読みます（xls も ACE も使いません。設定 → 参照先 → 詳細 →「SymNavi の保存形式」で CSV / Excel 97-2003 も選べます）。SymNavi が「OK」だけの小窓（例:「集計値を…に保存できませんでした」）を出したら、文言を記録して OK を押します。直接の方式で保存できなかった時は、**旧 VBA と同じ Excel 経由に自動で切り替えて**やり直します（設定の変更は不要。この実行の残りの RNE も Excel 経由）。
+SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。SymNavi は起動直後（「Navigator クライアント」の小窓が出ている間）は命令を断るので、「忙しい」「処理しない」と返された時は、起動待ち秒数（設定 → 参照先 → 詳細）まで 1 秒おきに送り直します。SymNavi の小窓に出ている文字（ラベル・ボタン）もログに残します。SymNavi の「起動画面」（新規 / 開く / キャンセル）が出ていた時は、自動で「キャンセル」を押します（SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります）。SymNavi は普通に閉じます（強制終了するとサーバに接続が残り、しばらく次のログインができないことがあるため）。SymNavi 本体の調査結果は `docs/02_Navigator調査.md` にあります。保存は既定で **タブ区切りテキスト**（`<データの場所>\work\<出力名>.txt`）で頼み、できて大きさが落ち着くまで待ってから Python で読みます（xls も ACE も使いません。設定 → 参照先 → 詳細 →「SymNavi の保存形式」で CSV / Excel 97-2003 も選べます）。SymNavi が「OK」だけの小窓（例:「集計値を…に保存できませんでした」）を出したら、文言を記録して OK を押します。直接の方式で保存できなかった時は、**旧 VBA と同じ Excel 経由に自動で切り替えて**やり直します（設定の変更は不要。この実行の残りの RNE も Excel 経由）。
 
 「Excel 経由」（旧 VBA と同じ）にした時は、見えない Excel を 1 つ起動して命令を送り、毎秒「xls ファイル」「ツールの Excel に届いたブック」「開いている Excel に届いた保存前の Page1 ブック」を確かめます。
 
@@ -108,18 +112,18 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 
 ## エラーの後追い・なぜなぜ分析
 
-失敗した時に「何が起きたか」を人の記憶に頼らず追えるよう、次を残します。置き場所は **設定タブ →「ログ」→ ログの保存先フォルダ**（`settings.json` の `log.dir`。既定 `{LOCALAPPDATA}/logs`）。
+失敗した時に「何が起きたか」を人の記憶に頼らず追えるよう、次を残します。置き場所は **設定タブ →「ログ」→ ログの保存先フォルダ**（`settings.json` の `log.dir`。既定 `{DATA}/logs` = データの場所の logs）。
 
 ```
 <ログの保存先>\
 ├─ rneconverter_<PC名>_<YYYYMMDD>.log   テキストログ。各行に [実行番号]（例 20261001-091503-PC123）
 ├─ runs\<YYYYMM>\<実行番号>.json        実行記録（履歴タブで見るもの）
 └─ runs\index_<PC名>.jsonl               実行記録の一覧（1 実行 1 行）
-%LOCALAPPDATA%\RNEConverter\logs\crash.log   Python ごと落ちた時の手がかり（faulthandler）
+<データの場所>\logs\crash.log   Python ごと落ちた時の手がかり（faulthandler）
 ```
 
 - **保存先を共有フォルダにすると、全 PC の履歴を 1 か所で見られる**。ファイル名に PC 名が入るので混ざらない。古いものは各 PC が自分の分だけ消す（保持日数）。
-- 保存先が届かない時は、処理を止めずにこの PC（`%LOCALAPPDATA%\RNEConverter\logs`）へ書き、60 秒ごとに戻れるか試す。切り替えた時刻と場所は両方のログに書く。履歴タブは両方を合わせて表示する。
+- 保存先が届かない時は、処理を止めずにこの PC（`<データの場所>\logs`）へ書き、60 秒ごとに戻れるか試す。切り替えた時刻と場所は両方のログに書く。履歴タブは両方を合わせて表示する。
 - 書込は専用スレッドで行うので、共有フォルダが遅くても画面や処理は待たされない。
 - 「詳しく記録する」をオンにすると DEBUG 行もファイルに出る（調べる時だけ）。
 

@@ -1,5 +1,5 @@
 ' Start.vbs - normal launcher (no console window). ASCII only.
-' 1. Shows the waiting screen at once (copies app\web\static\loading.html to %LOCALAPPDATA%\RNEConverter\runtime\ and opens it).
+' 1. Shows the waiting screen at once (copies app\web\static\loading.html to %USERPROFILE%\RNEConverter\runtime\ and opens it).
 ' 2. Starts start_app.py with pythonw.exe. Python writes its progress to runtime\boot_state.js,
 '    and the waiting screen moves to the app screen (http://127.0.0.1:.../) when it is ready.
 ' To pin a specific Python, write its full path into config\python_path.txt (e.g. C:\Python312\pythonw.exe).
@@ -16,8 +16,14 @@ If fso.FileExists(root & "\config\python_path.txt") Then
 End If
 
 ' --- waiting screen ---
-localDir = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%")
-base = localDir & "\RNEConverter"
+' Data folder (same rule as app\paths.py): %RNE_CONVERTER_HOME% if set, else %USERPROFILE%\RNEConverter.
+' Not %LOCALAPPDATA%: Microsoft Store Python hides files it creates there from other programs.
+localDir = sh.ExpandEnvironmentStrings("%RNE_CONVERTER_HOME%")
+If localDir = "%RNE_CONVERTER_HOME%" Or localDir = "" Then
+  base = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\RNEConverter"
+Else
+  base = localDir
+End If
 rt = base & "\runtime"
 On Error Resume Next
 If Not fso.FolderExists(base) Then fso.CreateFolder base

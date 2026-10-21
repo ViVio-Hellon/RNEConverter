@@ -99,6 +99,8 @@ class WebServerTest(unittest.TestCase):
             app.request_shutdown("test")
         self.thread.join(10)
         self.patch.stop()
+        from app import config_store
+        config_store.set_user_dir(None)
         self.tmp.cleanup()
 
     def wait_done(self, client, timeout=30):
@@ -152,6 +154,27 @@ class WebServerTest(unittest.TestCase):
         _, s = self.tab1.call("/api/status?since=0")
         _, latest = self.tab1.call("/api/settings")
         self.assertEqual(s["settings_revision"], latest["revision"])
+
+    def test_settings_survive_tool_replacement(self):
+        # 実機: 新しい版の zip で入れ替えるたびに config/ が既定に戻り、設定が消えていた
+        app_cfg = self.root / "config" / "settings.json"
+        app_rne = self.root / "config" / "rne_list.json"
+        before = (app_cfg.read_bytes(), app_rne.read_bytes())
+        _, f = self.tab1.call("/api/settings")
+        f["output"]["save_dir"] = str(self.share / "sub")
+        f["rne_list"][0]["rne"] = "【生産】引当仕掛.RNE"
+        code, r = self.tab1.call("/api/settings", body=f)
+        self.assertEqual(code, 200, r)
+        self.assertEqual((app_cfg.read_bytes(), app_rne.read_bytes()), before)    # ツールのフォルダは書き換えない
+        user = json.loads((self.paths.config / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(user["output"]["save_dir"], str(self.share / "sub"))   # 変えた項目はデータの場所に
+        self.assertNotIn("app_id", user)                                         # 既定のままの項目は書かない
+        # 新しい版で入れ替えた（ツールのフォルダの config が既定に戻った）
+        app_cfg.write_bytes(before[0]); app_rne.write_bytes(before[1])
+        _, f2 = self.tab2.call("/api/settings")
+        self.assertEqual(f2["output"]["save_dir"], str(self.share / "sub"))
+        self.assertEqual(f2["rne_list"][0]["rne"], "【生産】引当仕掛.RNE")
+        self.assertEqual(f2["resolved"]["data_dir"], str(self.paths.base))
 
     def test_settings_validation(self):
         _, f = self.tab1.call("/api/settings")

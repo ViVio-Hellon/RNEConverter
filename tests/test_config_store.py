@@ -99,9 +99,12 @@ class CredentialsCliTest(unittest.TestCase):
             (root / "config" / "rne_list.json").write_text(_json.dumps([{"rne": "A.RNE", "output": "A"}]), encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if k not in ("RNE_SYMNAVI_ID", "RNE_SYMNAVI_PASS")}
             env["LOCALAPPDATA"] = str(Path(d) / "local")
+            env["RNE_CONVERTER_HOME"] = str(Path(d) / "local" / "RNECliTest")
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(AppPaths, "app_root", staticmethod(lambda: root)), \
                  mock.patch("builtins.input", side_effect=AssertionError("聞いてはいけない")):
                 self.assertEqual(app_main.main(["--check-config"]), 2)
             from tests.test_logging import reset_logging
             reset_logging()   # 消える一時フォルダへ書き続けないように
+            from app import config_store
+            config_store.set_user_dir(None)

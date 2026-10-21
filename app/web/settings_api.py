@@ -19,8 +19,12 @@ class SettingsInputError(ValueError):
 
 
 def _files(app_root: Path, local_base: Path) -> List[Path]:
-    return [app_root / "config" / "settings.json", app_root / "config" / "rne_list.json",
-            config_store.credentials_path(local_base)]
+    out = [app_root / "config" / "settings.json", app_root / "config" / "rne_list.json",
+           config_store.credentials_path(local_base)]
+    for p in (config_store.user_settings_path(), config_store.user_rne_list_path()):
+        if p is not None:
+            out.append(p)
+    return out
 
 
 def revision(app_root: Path, local_base: Path) -> str:
@@ -70,10 +74,10 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
             "dde_timeout_sec": sy.get("dde_timeout_sec", 120),
             "dde_client": sy.get("dde_client", "python"),
             "save_format": sy.get("save_format", "TXT"),
-            "save_dir": sy.get("save_dir", "{APP_ROOT}/work"),
+            "save_dir": sy.get("save_dir", "{DATA}/work"),
         },
         "cscript": {"path": cs.get("path", r"C:\Windows\System32\cscript.exe")},
-        "log": {"dir": lg.get("dir", "{LOCALAPPDATA}/logs"), "keep_days": lg.get("keep_days", 90),
+        "log": {"dir": lg.get("dir", "{DATA}/logs"), "keep_days": lg.get("keep_days", 90),
                 "debug": bool(lg.get("debug", False))},
         "rne_list": config_store.load_raw_rne_list(app_root),
         "credentials": {"id": cred["id"], "has_password": bool(cred["pass"])},
@@ -83,6 +87,8 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
         "tsv_dir": expand_path(form["extract"]["tsv_dir"], app_root, local_base),
         "save_dir": expand_path(form["output"]["save_dir"], app_root, local_base),
         "credentials_file": str(config_store.credentials_path(local_base)),
+        "data_dir": str(local_base),
+        "user_settings": str(config_store.user_settings_path() or (app_root / "config" / "settings.json")),
         "log_dir": (expand_path(form["log"]["dir"], app_root, local_base) if str(form["log"]["dir"]).strip()
                     else str(local_base / "logs")),
         "log_local": str(local_base / "logs"),
@@ -161,10 +167,10 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 120), "保存完了待ち秒数", 10, 3600),
             "dde_client": _choice(sy.get("dde_client"), ("python", "excel"), "python", "SymNavi との連携方式"),
             "save_format": _choice(sy.get("save_format"), ("TXT", "CSV", "BIFF"), "TXT", "SymNavi の保存形式"),
-            "save_dir": _text(sy.get("save_dir")) or "{APP_ROOT}/work",
+            "save_dir": _text(sy.get("save_dir")) or "{DATA}/work",
         },
         "cscript": {"path": _text(cs.get("path"))},
-        "log": {"dir": _text(lg.get("dir")) or "{LOCALAPPDATA}/logs",
+        "log": {"dir": _text(lg.get("dir")) or "{DATA}/logs",
                 "keep_days": _int(lg.get("keep_days", 90), "ログの保持日数", 1, 3650),
                 "debug": bool(lg.get("debug", False))},
     }

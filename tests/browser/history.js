@@ -8,7 +8,7 @@ const path = require("path");
 
 const DIR = process.argv[2] || path.join(require("os").tmpdir(), "rne_webtest");
 const URL = "http://127.0.0.1:8761/";
-const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), PYTHONIOENCODING: "utf-8" };
+const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), PYTHONIOENCODING: "utf-8" };
 const PY = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };

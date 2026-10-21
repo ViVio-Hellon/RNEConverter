@@ -1,6 +1,6 @@
 """起動の進み具合を、待機画面（loading.html）へ知らせる。
 
-Start.vbs は Python を起動する前に、%LOCALAPPDATA%\\<app>\\runtime\\loading.html を開く。
+Start.vbs は Python を起動する前に、<データの場所>\\runtime\\loading.html を開く（%USERPROFILE%\\RNEConverter）。
 その画面は同じフォルダの boot_state.js を 0.5 秒ごとに読み直し、段階・%・経過時間を出す。
 Python は段階が進むたびに boot_state.js を書き換える（ファイルなのでサーバーが無くても伝わる）。
 待機画面は、それとは別にツールのサーバー（http://127.0.0.1:8741〜/boot.js）にも直接問い合わせ、応答があれば画面へ移る
@@ -20,9 +20,8 @@ STATE_FILE = "boot_state.js"
 
 
 def runtime_dir(app_id: str = "RNEConverter") -> Path:
-    local = os.environ.get("LOCALAPPDATA")
-    base = Path(local) / app_id if local else Path.home() / ".local" / "share" / app_id
-    return base / "runtime"
+    from .paths import default_base   # 軽い（標準ライブラリだけ）
+    return default_base(app_id) / "runtime"
 
 
 def write(stage: str, pct: int, *, url: str = "", error: str = "", log_dir: str = "",

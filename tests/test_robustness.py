@@ -121,3 +121,33 @@ class BootStateInPlaceTest(unittest.TestCase):
             self.assertNotIn("waiting for Python", text)                    # 古い中身が後ろに残らない
             self.assertIn('"pct": 45', text)
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [bootstate.STATE_FILE])   # 一時ファイルを作らない
+
+
+class DataHomeTest(unittest.TestCase):
+    def test_default_is_outside_localappdata(self):
+        import os
+        from unittest import mock
+        from app.paths import default_base
+        with mock.patch.dict(os.environ, {"RNE_CONVERTER_HOME": ""}, clear=False), \
+             mock.patch("app.paths.sys.platform", "win32"), \
+             mock.patch.dict(os.environ, {"USERPROFILE": "C:/Users/u", "LOCALAPPDATA": "C:/Users/u/AppData/Local"}):
+            self.assertEqual(default_base("RNEConverter").as_posix(), "C:/Users/u/RNEConverter")
+
+    def test_migrate_legacy_copies_credentials_and_logs_once(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from app.paths import AppPaths
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "AppData" / "RNEConverter"
+            (old / "config").mkdir(parents=True)
+            (old / "config" / "credentials.json").write_text('{"id": "a", "pass": "b"}', encoding="utf-8")
+            (old / "logs" / "runs" / "202610").mkdir(parents=True)
+            (old / "logs" / "runs" / "202610" / "x.json").write_text("{}", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(Path(d) / "AppData")}):
+                paths = AppPaths("RNEConverter", Path(d) / "home" / "RNEConverter").ensure()
+                self.assertEqual(paths.migrate_legacy(), ["認証情報", "ログ・実行記録", "控え"][:2])
+                self.assertTrue((paths.config / "credentials.json").is_file())
+                self.assertTrue((paths.logs / "runs" / "202610" / "x.json").is_file())
+                self.assertEqual(paths.migrate_legacy(), [])          # 2 回目は何もしない

@@ -288,7 +288,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     app_root = AppPaths.app_root()
     paths = AppPaths(_read_app_id(app_root)).ensure()
+    migrated = paths.migrate_legacy()
+    from . import config_store
+    config_store.set_user_dir(paths.config)   # 画面で変えた設定はデータの場所に（ツールを入れ替えても消えない）
     setup_logging(paths.logs, app_root=app_root, local_base=paths.base)
+    log.info("データの場所: %s（設定の変更・認証・ログ・記録）", paths.base)
+    if migrated:
+        log.info("以前の場所（%%LOCALAPPDATA%%）から写しました: %s", "、".join(migrated))
 
     app_id = _read_app_id(app_root)
     if args.stop:

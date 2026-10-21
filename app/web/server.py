@@ -134,6 +134,63 @@ class WebApp:
         })
         return snap
 
+    # ---------- 必要なもの（入力と出力） ----------
+    def requirements(self) -> Dict[str, Any]:
+        """保存済みの設定で、実行に要るもの（RNE・SymNavi・ログイン・出力先）がそろっているか、何が作られるか。"""
+        from ..config import expand_path
+        from .checks import NET_TIMEOUT_SEC, _TimedOut, _within, _writable, is_dir_safe, is_file_safe, resolve_rne
+        form = settings_api.load_form(self.app_root, self.paths.base)
+        res = form["resolved"]
+
+        def state_of(fn, timeout: float = 3.0) -> str:
+            try:
+                return "ok" if _within(fn, timeout) else "missing"
+            except _TimedOut:
+                return "timeout"
+
+        mode = form["extract"]["mode"]
+        items = []
+        rne_dir = Path(res["rne_dir"])
+        items.append({"key": "rne_dir", "label": "RNE ファイルのフォルダ", "value": str(rne_dir),
+                      "state": state_of(lambda: is_dir_safe(rne_dir)), "where": "参照先"})
+        if mode == "symnavi":
+            exe = Path(form["symnavi"]["exe"] or "")
+            items.append({"key": "symnavi", "label": "SymNavi.exe", "value": str(exe),
+                          "state": state_of(lambda: is_file_safe(exe)), "where": "参照先"})
+            cred = form["credentials"]
+            items.append({"key": "cred", "label": "SymNavi のログイン",
+                          "value": (f"ID {cred['id']}" if cred["id"] else "ID 未登録")
+                                   + ("・パスワード登録済み" if cred["has_password"] else "・パスワード未登録"),
+                          "state": "ok" if cred["id"] and cred["has_password"] else "missing", "where": "認証"})
+        save_dir = Path(res["save_dir"]) if res["save_dir"] else None
+        if save_dir is None:
+            sd_state = "missing"
+        else:
+            sd_state = state_of(lambda: is_dir_safe(save_dir), NET_TIMEOUT_SEC)
+            if sd_state == "ok":
+                try:
+                    sd_state = "ok" if _within(lambda: _writable(save_dir) is None, NET_TIMEOUT_SEC) else "readonly"
+                except _TimedOut:
+                    sd_state = "timeout"
+        items.append({"key": "save_dir", "label": "出力先（配布先フォルダ）", "value": str(save_dir or "（未設定）"),
+                      "state": sd_state, "where": "出力先"})
+        outputs = []
+        for r in form["rne_list"]:
+            name = str(r.get("output") or "")
+            rp = resolve_rne(rne_dir, str(r.get("rne") or "")) if r.get("rne") else None
+            files = []
+            if save_dir is not None and name:
+                files.append(str(save_dir / f"{name}.sqlite3"))
+                if form["output"]["also_write_csv"]:
+                    files.append(str(save_dir / f"{name}.csv"))
+            outputs.append({"output": name, "enabled": bool(r.get("enabled", True)), "rne": r.get("rne") or "",
+                            "rne_path": str(rp or ""), "rne_state": state_of(lambda p=rp: is_file_safe(p)) if rp else "missing",
+                            "files": files})
+        enabled = [o for o in outputs if o["enabled"]]
+        ready = all(i["state"] == "ok" for i in items) and bool(enabled) and all(o["rne_state"] == "ok" for o in enabled)
+        return {"items": items, "outputs": outputs, "ready": ready, "mode": mode,
+                "data_dir": res.get("data_dir", str(self.paths.base)), "user_settings": res.get("user_settings", "")}
+
     # ---------- 履歴（実行記録・なぜなぜ） ----------
     def _log_dirs(self) -> Tuple[Path, Path]:
         cfg = logsetup.read_log_config(self.app_root, self.paths.base)
@@ -160,9 +217,21 @@ class WebApp:
             rec = runlog.load_run(run_id, target, local)
         except ValueError as e:
             return 400, {"error": str(e)}
-        if rec is None:
-            return 404, {"error": f"実行記録が見つかりません: {run_id}（保持日数を過ぎたか、ログの保存先が変わった可能性）"}
         history = runlog.list_runs(target, local, limit=100000)["runs"]
+        if rec is None:
+            summ = next((r for r in history if r.get("run_id") == run_id), None)
+            if summ is None:
+                return 404, {"error": f"実行記録が見つかりません: {run_id}"}
+            # 一覧（index）には残っているが、詳しい記録のファイルが無い。分かる範囲（要約）で見せる
+            rec = {k: summ.get(k) for k in ("run_id", "host", "user", "version", "build", "trigger", "started",
+                                            "finished", "seconds", "result", "rc", "errors")}
+            rec["items"] = [{"output": i.get("output"), "status": i.get("status"), "rows": i.get("rows"),
+                             "seconds": i.get("seconds"), "phases": [],
+                             "error": ({"code": i.get("code"), "phase": i.get("phase"), "message": i.get("message")}
+                                       if i.get("code") else None)} for i in summ.get("items", [])]
+            rec["events"] = []
+            rec["summary_only"] = (f"詳しい記録のファイルが見つからないため、一覧に残っている要約だけを表示しています"
+                                   f"（{target / 'runs' / run_id[:6] / (run_id + '.json')}）。")
         cache: Dict[str, Any] = {}
 
         def load(rid: str) -> Optional[Dict[str, Any]]:
@@ -390,6 +459,8 @@ def make_handler(app: WebApp):
                         except ConfigError as e:
                             s, err = None, e
                         return self._json(200, {"checks": run_checks(s, err)})
+                    if u.path == "/api/requirements":
+                        return self._json(200, app.requirements())
                     if u.path == "/api/runs":
                         return self._json(200, app.runs(q))
                     if u.path == "/api/runs/detail":
@@ -537,6 +608,12 @@ def notify(message: str) -> None:
 def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[bool] = None,
           port: Optional[int] = None, ready: Optional[threading.Event] = None,
           holder: Optional[Dict[str, Any]] = None) -> int:
+    config_store.set_user_dir(paths.config)   # 画面で変えた設定はデータの場所に（ツールを入れ替えても消えない）
+    return _serve(app_root, paths, app_id, open_browser, port, ready, holder)
+
+
+def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[bool],
+           port: Optional[int], ready: Optional[threading.Event], holder: Optional[Dict[str, Any]]) -> int:
     cfg = _server_settings(app_root)
     if open_browser is None:
         open_browser = cfg["open_browser"]
@@ -560,7 +637,7 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
                         health.get("build"), mine)
             bootstate.write("古い版の画面を終了しています", 40, directory=paths.runtime)
             if _request_shutdown(url) and _wait_lock_free(paths.runtime, "web.lock", 20):
-                return serve(app_root, paths, app_id, open_browser=open_browser, port=port, ready=ready, holder=holder)
+                return _serve(app_root, paths, app_id, open_browser, port, ready, holder)
             log.error("古い版の画面を終了できませんでした。そのまま開きます")
         elif health and health.get("build") != mine:
             log.warning("動いている画面は古い版ですが、実行中のため入れ替えません。終わってから起動し直してください")

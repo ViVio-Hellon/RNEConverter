@@ -1,6 +1,6 @@
 /* 起動の待機画面と、RNE ファイルの指定を実際のブラウザで確かめる。
  * 実行: python tests/browser/prepare.py <作業フォルダ>  →  node tests/browser/boot_and_rne.js <作業フォルダ>
- * Start.vbs と同じく、loading.html を %LOCALAPPDATA%\RNEConverter\runtime\ に写して先に開き、あとから Python を起動する。 */
+ * Start.vbs と同じく、loading.html を <データの場所>\runtime\ に写して先に開き、あとから Python を起動する。 */
 const { chromium } = require("playwright");
 const { spawn } = require("child_process");
 const fs = require("fs");
@@ -10,7 +10,7 @@ const DIR = process.argv[2] || path.join(require("os").tmpdir(), "rne_webtest");
 const PY = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const LOCAL = path.join(DIR, "local");
 const RT = path.join(LOCAL, "RNEConverter", "runtime");
-const env = { ...process.env, LOCALAPPDATA: LOCAL };
+const env = { ...process.env, LOCALAPPDATA: LOCAL, RNE_CONVERTER_HOME: path.join(LOCAL, "RNEConverter") };
 const results = [];
 const servers = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
@@ -84,7 +84,8 @@ function prepareLoading() {   // Start.vbs がすること
   check("選んだファイルは「見つかりました」になる", true);
   await L.click("#btn-save");
   await L.waitForSelector("#toast:not([hidden])");
-  const saved = JSON.parse(fs.readFileSync(path.join(DIR, "app", "config", "rne_list.json"), "utf8"));
+  // 画面で保存した RNE 一覧はデータの場所に入る（ツールのフォルダの config は既定値のまま）
+  const saved = JSON.parse(fs.readFileSync(path.join(LOCAL, "RNEConverter", "config", "rne_list.json"), "utf8"));
   check("保存すると RNE 一覧にフルパスで残る", saved[0].rne === val, saved[0].rne);
   await L.screenshot({ path: path.join(DIR, "shot_rne_rows.png"), fullPage: true });
 

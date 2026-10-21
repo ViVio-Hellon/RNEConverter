@@ -1,7 +1,7 @@
 """設定ファイルの書き戻し（設定タブから使う）。
 
-- settings.json  : ネストしたキーを部分更新する（他のキーは保持）
-- rne_list.json  : 一覧をまるごと置き換える
+- settings.json  : 既定値（アプリ本体）から変えた項目だけを、データの場所に書く
+- rne_list.json  : 一覧をまるごと、データの場所に書く
 - credentials.json : %LOCALAPPDATA% 側に書く（リポジトリ・共有フォルダには置かない）
 
 書込は一時ファイル → os.replace で行い、途中で落ちても壊れた JSON を残さない。
@@ -36,24 +36,79 @@ def deep_update(base: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]
     return base
 
 
-def load_raw_settings(app_root: Path) -> Dict[str, Any]:
+# 利用者の設定の置き場所（データの場所の config）。起動時に set_user_dir() で決める。
+# 決まっていなければ、従来どおりアプリ本体の config を読み書きする（試験・旧画面向け）。
+#   アプリ本体の config/settings.json, rne_list.json … 既定値（新しい版で入れ替わる）
+#   <データの場所>/config/settings.json            … 既定値から**変えた項目だけ**（入れ替えても消えない）
+#   <データの場所>/config/rne_list.json            … RNE 一覧（画面で保存したら、こちらを使う）
+_user_dir: "Path | None" = None
+
+
+def set_user_dir(path: "Path | None") -> None:
+    global _user_dir
+    _user_dir = Path(path) if path else None
+
+
+def user_dir() -> "Path | None":
+    return _user_dir
+
+
+def default_settings(app_root: Path) -> Dict[str, Any]:
     return _read(app_root / "config" / "settings.json") or {}
 
 
+def user_settings_path() -> "Path | None":
+    return _user_dir / "settings.json" if _user_dir else None
+
+
+def user_rne_list_path() -> "Path | None":
+    return _user_dir / "rne_list.json" if _user_dir else None
+
+
+def load_raw_settings(app_root: Path) -> Dict[str, Any]:
+    data = default_settings(app_root)
+    up = user_settings_path()
+    if up is not None:
+        deep_update(data, _read(up) or {})
+    return data
+
+
+def _diff(base: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+    """new のうち base と違う項目だけ（入れ子も）。"""
+    out: Dict[str, Any] = {}
+    for k, v in new.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            d = _diff(base[k], v)
+            if d:
+                out[k] = d
+        elif base.get(k, object()) != v:
+            out[k] = v
+    return out
+
+
 def save_settings(app_root: Path, updates: Dict[str, Any]) -> Path:
-    path = app_root / "config" / "settings.json"
-    data = _read(path) or {}
-    deep_update(data, updates)
-    _write(path, data)
-    return path
+    up = user_settings_path()
+    if up is None:
+        path = app_root / "config" / "settings.json"
+        data = _read(path) or {}
+        deep_update(data, updates)
+        _write(path, data)
+        return path
+    merged = load_raw_settings(app_root)
+    deep_update(merged, updates)
+    _write(up, _diff(default_settings(app_root), merged))
+    return up
 
 
 def load_raw_rne_list(app_root: Path) -> List[Dict[str, Any]]:
+    up = user_rne_list_path()
+    if up is not None and up.exists():
+        return _read(up) or []
     return _read(app_root / "config" / "rne_list.json") or []
 
 
 def save_rne_list(app_root: Path, entries: List[Dict[str, Any]]) -> Path:
-    path = app_root / "config" / "rne_list.json"
+    path = user_rne_list_path() or (app_root / "config" / "rne_list.json")
     clean = []
     for e in entries:
         clean.append({

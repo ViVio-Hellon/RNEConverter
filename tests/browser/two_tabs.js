@@ -9,7 +9,7 @@ const path = require("path");
 // 作業フォルダは prepare.py が作る（引数 1 つ目）
 const DIR = process.argv[2] || path.join(require("os").tmpdir(), "rne_webtest");
 const URL = "http://127.0.0.1:8761/";
-const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), PYTHONIOENCODING: "utf-8" };
+const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), PYTHONIOENCODING: "utf-8" };
 const PY = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const results = [];
 let server = null;
@@ -93,7 +93,11 @@ async function waitHealth(ms = 15000) {
   await A.click("#btn-save");
   await A.waitForFunction(() => document.querySelector("#banner-text").textContent.includes("最新を読み込んで"), null, { timeout: 5000 });
   check("タブ A が古いまま保存すると拒否される（タブ B の変更を消さない）", true, await A.textContent("#banner-text"));
-  const saved = JSON.parse(fs.readFileSync(path.join(DIR, "app/config/settings.json"), "utf8"));
+  // 画面で変えた設定はデータの場所（RNE_CONVERTER_HOME/config）に、既定値との差分だけ保存される
+  const defaults = JSON.parse(fs.readFileSync(path.join(DIR, "app/config/settings.json"), "utf8"));
+  const userPath = path.join(DIR, "local", "RNEConverter", "config", "settings.json");
+  const user = fs.existsSync(userPath) ? JSON.parse(fs.readFileSync(userPath, "utf8")) : {};
+  const saved = { ...defaults, symnavi: { ...defaults.symnavi, ...(user.symnavi || {}) }, output: { ...defaults.output, ...(user.output || {}) } };
   check("ファイル上はタブ B の保存内容のまま", saved.output.keep_versions === 5 && saved.symnavi.sheet_name !== "Page9",
     `keep_versions=${saved.output.keep_versions} sheet=${saved.symnavi.sheet_name}`);
   await A.screenshot({ path: path.join(DIR, "shot_settings_conflict.png"), fullPage: true });

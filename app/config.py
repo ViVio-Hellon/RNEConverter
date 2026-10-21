@@ -38,7 +38,7 @@ class SymNaviConfig:
     startup_wait_sec: int = 20
     dde_timeout_sec: int = 120
     dde_client: str = "python"     # "python" = Windows の DDE を直接使う（Excel 不要）/ "excel" = 旧方式（見えない Excel 経由）
-    save_dir: str = "{APP_ROOT}/work"   # SymNavi に結果を保存させるフォルダ。%LOCALAPPDATA% の中は不可（Store 版 Python で SymNavi から見えない）
+    save_dir: str = "{DATA}/work"   # SymNavi に結果を保存させるフォルダ。%LOCALAPPDATA% の中は不可（Store 版 Python で SymNavi から見えない）
     excel_fallback: bool = True    # 直接で SymNavi が保存できない時、旧 VBA と同じ Excel 経由に自動で切り替える
     save_format: str = "TXT"       # SymNavi の [Save] の形式。TXT = タブ区切り（xls も ACE も不要）/ CSV / BIFF = Excel 97-2003
 
@@ -78,7 +78,7 @@ class LockConfig:
 
 @dataclass
 class LogConfig:
-    dir: str = ""                  # 空 = この PC（%LOCALAPPDATA%\RNEConverter\logs）。共有フォルダも可
+    dir: str = ""                  # 空 = データの場所の logs。共有フォルダも可
     keep_days: int = 90            # この日数を過ぎた「この PC の」ログと実行記録を消す
     debug: bool = False            # 詳しく記録する（DEBUG 行もファイルに出す）
 
@@ -142,13 +142,20 @@ def _fill(dc_type, data: Optional[dict]):
 
 
 def expand_path(value: str, app_root: Path, local_base: Path) -> str:
+    # {DATA} = データの場所（例 C:\Users\<利用者>\RNEConverter）。{LOCALAPPDATA} は以前の書き方で、同じ意味
     return (value.replace("{APP_ROOT}", str(app_root))
+                 .replace("{DATA}", str(local_base))
                  .replace("{LOCALAPPDATA}", str(local_base)))
 
 
 def load_settings(app_root: Path, local_base: Path) -> Settings:
     cfg_dir = app_root / "config"
-    raw = _read_json(cfg_dir / "settings.json")
+    _read_json(cfg_dir / "settings.json")          # 既定値のファイルが無い・壊れている時はここで知らせる
+    from .config_store import load_raw_rne_list, load_raw_settings, user_settings_path
+    up = user_settings_path()
+    if up is not None and up.exists():
+        _read_json(up)                              # 利用者の設定が壊れている時も知らせる
+    raw = load_raw_settings(app_root)
     s = Settings(
         app_id=raw.get("app_id", "RNEConverter"),
         display_name=raw.get("display_name", "RNE Converter"),
@@ -161,7 +168,7 @@ def load_settings(app_root: Path, local_base: Path) -> Settings:
         log=_fill(LogConfig, raw.get("log")),
     )
 
-    rne_raw = _read_json(cfg_dir / "rne_list.json") or []
+    rne_raw = load_raw_rne_list(app_root)
     s.rne_list = [_fill(RneEntry, r) for r in rne_raw]
     bk_raw = _read_json(cfg_dir / "backup_list.json", required=False) or []
     s.backup_list = [_fill(BackupEntry, b) for b in bk_raw]

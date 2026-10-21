@@ -72,7 +72,8 @@
     document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.tab === name)));
     document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
     try { localStorage.setItem("rne-tab", name); } catch (_) { /* 使えなくてもよい */ }
-    if (name === "run") loadChecks();
+    if (name === "run") { loadChecks(); loadReq(); }
+    if (name === "settings") loadReq();
     if (name === "data") loadDataList();
     if (name === "history") loadRuns();
   }
@@ -230,7 +231,7 @@
       } else {
         toast("保存しました");
       }
-      loadChecks();
+      loadChecks(); loadReq();
     } finally { st.saving = false; $("btn-save").disabled = false; }
   }
   $("btn-save").addEventListener("click", saveSettings);
@@ -242,16 +243,54 @@
   $("f-rne_dir").addEventListener("input", scheduleRneCheck);
   window.addEventListener("beforeunload", (e) => { if (isDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
-  // ---------------- 実行タブ ----------------
-  function renderSummary() {
-    const f = st.form; if (!f) return;
-    const dl = $("summary"); dl.textContent = "";
-    const enabled = (f.rne_list || []).filter((r) => r.enabled !== false);
-    [["出力先", f.resolved.save_dir || "（未設定）"], ["RNE フォルダ", f.resolved.rne_dir], ["抽出方式", f.extract.mode],
-     ["出力", enabled.map((r) => r.output).join(" / ") || "（なし）"], ["CSV", f.output.also_write_csv ? `出す（${f.output.csv_encoding}）` : "出さない"],
-     ["認証", f.credentials.id ? `ID ${f.credentials.id}${f.credentials.has_password ? "" : "（パスワード未登録）"}` : "未登録"]]
-      .forEach(([k, v]) => { dl.append(el("dt", "", k), el("dd", "", v)); });
+  // ---------------- 入力と出力（必要なもの） ----------------
+  const REQ_STATE = { ok: ["OK", "lv-ok"], missing: ["ありません", "lv-error"], timeout: ["応答なし", "lv-warn"], readonly: ["書けません", "lv-error"] };
+  function badge(state, missingText) {
+    const [t, c] = REQ_STATE[state] || [state, "lv-warn"];
+    return el("span", "lv " + c, state === "missing" && missingText ? missingText : t);
   }
+  function renderReq(box, d, compact) {
+    box.textContent = "";
+    box.appendChild(el("p", "req-head " + (d.ready ? "ok" : "ng"),
+      d.ready ? "✓ 実行に必要なものはそろっています" : "✕ そろっていないものがあります（赤い印の行を設定してください）"));
+    const t = el("table", "req-table"); const tb = el("tbody");
+    d.items.forEach((it) => {
+      const tr = el("tr"); const b = el("td"); b.appendChild(badge(it.state, it.key === "cred" ? "未登録" : ""));
+      tr.append(el("th", "", it.label), el("td", "mono", it.value), b, el("td", "hint", it.where ? `設定 → ${it.where}` : ""));
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb); box.appendChild(t);
+    box.appendChild(el("h3", "req-sub", "RNE ごとの入力と出力"));
+    const wrap = el("div", "table-wrap"); const io = el("table", "req-table req-io");
+    const hd = el("thead"); const hr = el("tr"); ["出力名", "使う RNE ファイル", "", "作られるファイル（出力先）"].forEach((h) => hr.appendChild(el("th", "", h))); hd.appendChild(hr); io.appendChild(hd);
+    const body = el("tbody");
+    (d.outputs || []).forEach((o) => {
+      const tr = el("tr", o.enabled ? "" : "off");
+      const n = el("td", "mono", o.output || "（名前なし）"); if (!o.enabled) n.appendChild(el("span", "lv lv-warn", "無効"));
+      const b = el("td"); b.appendChild(badge(o.rne_state, o.rne ? "見つかりません" : "未指定"));
+      const files = el("td", "mono"); (o.files.length ? o.files : ["（出力先が未設定）"]).forEach((f) => files.appendChild(el("div", "", f)));
+      tr.append(n, el("td", "mono", o.rne_path || "（RNE ファイルが未指定）"), b, files);
+      body.appendChild(tr);
+    });
+    if (!(d.outputs || []).length) { const tr = el("tr"); tr.appendChild(el("td", "muted", "RNE 一覧が空です（設定 → RNE 一覧で追加）")); body.appendChild(tr); }
+    io.appendChild(body); wrap.appendChild(io); box.appendChild(wrap);
+  }
+  let reqBusy = false;
+  async function loadReq() {
+    if (reqBusy) return; reqBusy = true;
+    try {
+      let r; try { r = await api("/api/requirements"); } catch (e) { return; }
+      if (!r.ok) return;
+      renderReq($("req-run"), r.data, true);
+      renderReq($("req-settings"), r.data, false);
+      $("req-where").textContent = `設定の保存場所: ${r.data.user_settings}（ツールのフォルダを新しい版に入れ替えても消えません）　データの場所: ${r.data.data_dir}`;
+    } finally { reqBusy = false; }
+  }
+  $("btn-req-refresh").addEventListener("click", loadReq);
+  $("btn-req-edit").addEventListener("click", () => selectTab("settings"));
+
+  // ---------------- 実行タブ ----------------
+  function renderSummary() { /* 入力と出力（loadReq）に置き換えた */ }
 
   let checksBusy = false;
   async function loadChecks() {
@@ -343,6 +382,7 @@
       loadChecks();
       if (!$("panel-data").hidden) { loadDataList(); loadRows(); }
       if (!$("panel-history").hidden) { hs.id = ""; loadRuns(); }
+      loadReq();
     }
     st.wasRunning = s.running; st.lastJob = s.job_id;
     renderLastRun(s.last_run);
@@ -527,6 +567,7 @@
     hs.sheet = r.data.sheet; $("hist-copy").hidden = false; $("hist-sheet").hidden = true;
     const [lbl] = RESULT[rec.result] || [rec.result];
     $("hist-title").textContent = `${fmtTime(rec.started)}　${lbl}`;
+    if (rec.summary_only) body.appendChild(el("p", "why-note", rec.summary_only));
     body.appendChild(kvList([["実行番号", rec.run_id], ["日時", `${fmtTime(rec.started)} 〜 ${fmtTime(rec.finished)}（${rec.seconds} 秒）`],
       ["PC / 利用者", `${rec.host} / ${rec.user}`], ["ツールの版", `${rec.version}${rec.build ? `（${rec.build}）` : ""}`], ["起動元", rec.trigger], ["結果", `${lbl}（rc=${rec.rc}）`]]));
 
