@@ -40,7 +40,7 @@ class SymNaviConfig:
     dde_client: str = "python"     # "python" = Windows の DDE を直接使う（Excel 不要）/ "excel" = 旧方式（見えない Excel 経由）
     save_dir: str = "{DATA}/work"   # SymNavi に結果を保存させるフォルダ。%LOCALAPPDATA% の中は不可（Store 版 Python で SymNavi から見えない）
     excel_fallback: bool = True    # 直接で SymNavi が保存できない時、旧 VBA と同じ Excel 経由に自動で切り替える
-    save_format: str = "TXT"       # SymNavi の [Save] の形式。TXT = タブ区切り（xls も ACE も不要）/ CSV / BIFF = Excel 97-2003
+    save_format: str = "BIFF"      # SymNavi の [Save] の形式。BIFF = Excel 97-2003（旧 VBA と同じ。Python で読む）/ TXT / CSV
 
 
 @dataclass

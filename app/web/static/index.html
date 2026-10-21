@@ -205,7 +205,8 @@
         <div class="with-btn"><input id="f-sym_save_dir" data-k="symnavi.save_dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="symnavi.save_dir" data-pick-kind="dir">選ぶ…</button></div>
         <p class="hint">既定はツールのフォルダの work。一時ファイルを置くだけで、終わったら消します。</p></div>
       <div class="field"><label for="f-save_format">SymNavi の保存形式（連携方式「直接」の時）</label>
-        <select id="f-save_format" data-k="symnavi.save_format"><option value="TXT">タブ区切りテキスト（通常。Excel 形式への変換が要らない）</option><option value="CSV">CSV</option><option value="BIFF">Excel 97-2003（旧 VBA と同じ。ACE で読む）</option></select></div>
+        <select id="f-save_format" data-k="symnavi.save_format"><option value="BIFF">Excel 97-2003（通常。旧 VBA と同じ。ツールが直接読む）</option><option value="TXT">タブ区切りテキスト</option><option value="CSV">CSV</option></select>
+        <p class="hint">SymNavi は指定によらず Excel 97-2003 で保存することがあります。ツールはファイルの中身を見て読み方を決めます。</p></div>
       <div class="field"><label for="f-cscript">cscript.exe（ACE が 32bit なら C:\Windows\SysWOW64\cscript.exe）</label>
         <input id="f-cscript" data-k="cscript.path" type="text" spellcheck="false"></div>
     </details>

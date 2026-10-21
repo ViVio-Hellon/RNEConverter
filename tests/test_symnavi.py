@@ -8,6 +8,8 @@ from app.config import CscriptConfig, SymNaviConfig
 from app.extract import dde, symnavi
 from app.extract.symnavi import ExtractError, SymNaviExtractor
 
+XLS_FIXTURE = Path(__file__).parent / "fixtures" / "symnavi_page1.xls"
+
 
 class FakeRunner:
     """symnavi_dde.vbs / xls_to_tsv.vbs の代わり。lines を順に流し、mode に応じて結果を作る。"""
@@ -24,7 +26,7 @@ class FakeRunner:
                     on_line(line)
             if self.mode == "timeout":
                 raise ExtractError("VBScript が失敗しました (symnavi_dde.vbs rc=6): output missing")
-            Path(args[3]).write_bytes(b"xls")
+            Path(args[3]).write_bytes(XLS_FIXTURE.read_bytes())   # SymNavi が保存する Excel 97-2003
             return "ok"
         Path(args[2]).write_text("a\tb\n1\t2\n", encoding="utf-8")
         return "rows=1"
@@ -155,7 +157,7 @@ class DirectDdeTest(SymNaviExtractTest):
         self.assertEqual(tsv.read_text(encoding="utf-8").splitlines(), ["ﾛｯﾄ番号\t数量", "L3283B0\t12", "0012\t"])
         self.assertEqual(fake.service, ("SymNavi", "Macro"))
         self.assertTrue(fake.commands[0].startswith('[Open("') and "【生産】引当仕掛.RNE" in fake.commands[0])
-        self.assertRegex(fake.commands[1], r'^\[Save\(".*SIKAHIKI\.txt", "TXT"\)\]$')
+        self.assertRegex(fake.commands[1], r'^\[Save\(".*SIKAHIKI\.xls", "BIFF"\)\]$')   # 既定は旧 VBA と同じ形式
         self.assertEqual(fake.commands[-1], "[Close()]")
         self.assertTrue(fake.closed)
         texts = [t for _, t in calls]
@@ -167,8 +169,8 @@ class DirectDdeTest(SymNaviExtractTest):
         save_dir = self.dir / "toolroot" / "work"
         self.extract(FakeRunner([]), dde_client="python", fake=fake, save_dir=str(save_dir))
         save = next(c for c in fake.commands if c.startswith("[Save("))
-        self.assertIn(str(save_dir / "SIKAHIKI.txt"), save)                 # 作業フォルダ（AppData）ではない
-        self.assertFalse((save_dir / "SIKAHIKI.txt").exists())              # 読んだら消す
+        self.assertIn(str(save_dir / "SIKAHIKI.xls"), save)                 # 作業フォルダ（AppData）ではない
+        self.assertFalse((save_dir / "SIKAHIKI.xls").exists())              # 読んだら消す
 
     def test_store_python_is_detected(self):
         from app.web import checks
@@ -179,12 +181,20 @@ class DirectDdeTest(SymNaviExtractTest):
         self.assertIn("Packages", got)
         self.assertIn("PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0", got)
 
-    def test_biff_format_still_reads_xls(self):
+    def test_xls_is_read_in_python_whatever_was_asked(self):
+        # 実機: TXT を指定しても SymNavi は Excel 97-2003 で保存した → 中身を見て Python で読む（ACE は使わない）
         runner = FakeRunner([])
-        fake = FakeDde(self.writer)
-        tsv, _ = self.extract(runner, dde_client="python", fake=fake, save_format="BIFF")
-        self.assertEqual([c[0] for c in runner.calls], ["xls_to_tsv.vbs"])
-        self.assertRegex(fake.commands[1], r'SIKAHIKI\.xls", "BIFF"\)\]$')
+
+        def xls_writer(command):
+            Path(command.split('"')[1]).write_bytes(XLS_FIXTURE.read_bytes())
+
+        fake = FakeDde(xls_writer)
+        tsv, _ = self.extract(runner, dde_client="python", fake=fake, save_format="TXT")
+        self.assertEqual(runner.calls, [])
+        lines = tsv.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0].split("\t")[:3], ["ﾛｯﾄ番号", "引当番号", "数量"])
+        self.assertEqual(lines[1].split("\t")[:5], ["L000001", "00000001", "1", "1.25", "2026-10-21 08:30:01"])
+        self.assertEqual(len(lines), 502)
 
     def test_save_error_switches_to_excel_like_old_vba(self):
         # 実機: 直接の保存で「集計値を…に保存できませんでした」→ 旧 VBA と同じ Excel 経由で自動でやり直す
@@ -204,13 +214,13 @@ class DirectDdeTest(SymNaviExtractTest):
         with self.assertLogs("app.extract.symnavi", "INFO") as cm:
             tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
         self.assertTrue(tsv.exists())
-        self.assertEqual([c[0] for c in runner.calls], ["symnavi_dde.vbs", "xls_to_tsv.vbs"])
+        self.assertEqual([c[0] for c in runner.calls], ["symnavi_dde.vbs"])   # xls は Python で読む
         self.assertEqual(Path(runner.calls[0][1][3]).suffix, ".xls")
         self.assertTrue(any("Excel 経由に切り替えます" in l for l in cm.output))
         # 次の RNE は最初から Excel 経由（直接で小窓を出させない）
         runner.calls.clear()
         ex.extract(self.rne, "SIKALOT", self.work, progress=lambda f, t: None)
-        self.assertEqual([c[0] for c in runner.calls], ["symnavi_dde.vbs", "xls_to_tsv.vbs"])
+        self.assertEqual([c[0] for c in runner.calls], ["symnavi_dde.vbs"])
 
     def test_save_error_without_fallback_reports(self):
         ex = SymNaviExtractor(SymNaviConfig(dde_timeout_sec=5), {"id": "u", "pass": "p"}, FakeRunner([]))
@@ -271,6 +281,43 @@ class DirectDdeTest(SymNaviExtractTest):
         with self.assertRaises(ExtractError) as cm:
             self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=0)
         self.assertEqual(cm.exception.code, "SYM-002")
+
+
+class XlsReaderTest(unittest.TestCase):
+    """標準ライブラリだけの xls 読み取り（期待値は xlrd で読んだ値と全セル一致を確認済み）。"""
+
+    def test_page1_values(self):
+        from app.transform.xls_reader import read_xls
+        name, rows = read_xls(XLS_FIXTURE)
+        self.assertEqual(name, "Page1")                                   # 先頭の別シートではなく Page1
+        self.assertEqual(len(rows), 502)
+        self.assertEqual(rows[0][7:9], ["BOX番号", "Box番号"])
+        self.assertEqual(rows[2][:6], ["L000002", "00000002", "2", "2.5", "2026-10-21 08:30:02", "2026-11-03"])
+        self.assertEqual(rows[2][9], "12345678901234567892")              # 20 桁は文字のまま
+        self.assertEqual(rows[7][6], "")                                  # 空セル
+        self.assertTrue(rows[39][6].startswith("備考備考"))                # 共有文字列が CONTINUE にまたがっても読める
+        self.assertEqual(rows[-1][0], "最後の行")
+
+    def test_small_book_and_missing_sheet(self):
+        from app.transform.xls_reader import read_xls
+        name, rows = read_xls(Path(__file__).parent / "fixtures" / "symnavi_tiny.xls", sheet="無いシート")
+        self.assertEqual(name, "Sheet0")                                  # 無ければ先頭のシート
+        self.assertEqual(rows, [["ちがうシート"]])
+
+    def test_not_xls(self):
+        from app.transform.xls_reader import XlsFormatError, is_xls, read_xls
+        self.assertFalse(is_xls(Path(__file__).parent / "fixtures" / "SAMPLE.tsv"))
+        with self.assertRaises(XlsFormatError):
+            read_xls(Path(__file__).parent / "fixtures" / "SAMPLE.tsv")
+
+    def test_text_that_is_binary_is_rejected_clearly(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "a.txt"
+            src.write_bytes(XLS_FIXTURE.read_bytes())
+            with self.assertRaises(ExtractError) as cm:
+                symnavi.text_to_tsv(src, Path(d) / "a.tsv")
+            self.assertIn("テキストではありません", str(cm.exception))
 
 
 class TextToTsvTest(unittest.TestCase):

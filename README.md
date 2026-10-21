@@ -4,14 +4,15 @@ SymNavi の RNE 問合せ結果を **SQLite (.sqlite3)** に変換して共有�
 旧 Excel VBA 版（仕掛.accdb を作っていたもの）の置き換えです。解析結果は `docs/01_現行VBA解析.md` にあります。
 
 - Python 標準ライブラリだけで動きます（sqlite3 / csv / logging / subprocess / tkinter）。
-- Python 標準ライブラリでできない 2 点（SymNavi の DDE 操作、BIFF .xls の読取）だけ VBScript を `cscript.exe` で実行します。ACE OLEDB が必要なのはこの xls 読取だけです。
+- SymNavi の結果（Excel 97-2003 の .xls）は Python 標準ライブラリだけで読みます（`app/transform/xls_reader.py`）。VBScript（`cscript.exe`）+ ACE を使うのは、Excel 経由の DDE と、Python で読めない xls だった時の予備だけです。
 - SQLite への書込と共有フォルダへの配布は Python 直結です。
 
 ```
 Python (標準ライブラリ)
   ├─ subprocess ── SymNavi.exe を起動 / 終了（PID で管理）
   ├─ ctypes ────── Windows の DDE（user32.dll の DDEML）── SymNavi に [Open][Save BIFF][Close]（Excel は使わない）
-  ├─ subprocess ── cscript.exe ── app/extract/vbs/xls_to_tsv.vbs ── ADODB + ACE(Excel 8.0) ── 結果の xls → TSV
+  ├─ xls_reader ── 結果の xls（BIFF8）→ TSV を Python だけで読む（ACE 不要）
+  ├─ subprocess ── cscript.exe ── app/extract/vbs/xls_to_tsv.vbs ── ADODB + ACE(Excel 8.0) ── 予備（Python で読めない xls の時だけ）
   │               （設定で「Excel 経由」にした時だけ symnavi_dde.vbs ── 見えない Excel ── DDE。旧 VBA と同じ方式）
   ├─ csv ───────── TSV を読む
   ├─ transform ─── 列型を推定（日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）
@@ -96,7 +97,7 @@ RNEConverter/
 
 ### 実行が「SymNavi の結果を待っています」で止まって見える時
 
-SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。SymNavi は起動直後（「Navigator クライアント」の小窓が出ている間）は命令を断るので、「忙しい」「処理しない」と返された時は、起動待ち秒数（設定 → 参照先 → 詳細）まで 1 秒おきに送り直します。SymNavi の小窓に出ている文字（ラベル・ボタン）もログに残します。SymNavi の「起動画面」（新規 / 開く / キャンセル）が出ていた時は、自動で「キャンセル」を押します（SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります）。SymNavi は普通に閉じます（強制終了するとサーバに接続が残り、しばらく次のログインができないことがあるため）。SymNavi 本体の調査結果は `docs/02_Navigator調査.md` にあります。保存は既定で **タブ区切りテキスト**（`<データの場所>\work\<出力名>.txt`）で頼み、できて大きさが落ち着くまで待ってから Python で読みます（xls も ACE も使いません。設定 → 参照先 → 詳細 →「SymNavi の保存形式」で CSV / Excel 97-2003 も選べます）。SymNavi が「OK」だけの小窓（例:「集計値を…に保存できませんでした」）を出したら、文言を記録して OK を押します。直接の方式で保存できなかった時は、**旧 VBA と同じ Excel 経由に自動で切り替えて**やり直します（設定の変更は不要。この実行の残りの RNE も Excel 経由）。
+SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。SymNavi は起動直後（「Navigator クライアント」の小窓が出ている間）は命令を断るので、「忙しい」「処理しない」と返された時は、起動待ち秒数（設定 → 参照先 → 詳細）まで 1 秒おきに送り直します。SymNavi の小窓に出ている文字（ラベル・ボタン）もログに残します。SymNavi の「起動画面」（新規 / 開く / キャンセル）が出ていた時は、自動で「キャンセル」を押します（SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります）。SymNavi は普通に閉じます（強制終了するとサーバに接続が残り、しばらく次のログインができないことがあるため）。SymNavi 本体の調査結果は `docs/02_Navigator調査.md` にあります。保存は既定で旧 VBA と同じ **Excel 97-2003**（`<データの場所>\work\<出力名>.xls`）で頼み、できて大きさが落ち着くまで待ってから Python で読みます（ACE は使いません）。SymNavi はタブ区切りを指定しても xls で保存することがある（実機で確認）ため、指定した形式ではなく**ファイルの中身**で読み方を決めます（設定 → 参照先 → 詳細 →「SymNavi の保存形式」で タブ区切り / CSV も選べます）。SymNavi が「OK」だけの小窓（例:「集計値を…に保存できませんでした」）を出したら、文言を記録して OK を押します。直接の方式で保存できなかった時は、**旧 VBA と同じ Excel 経由に自動で切り替えて**やり直します（設定の変更は不要。この実行の残りの RNE も Excel 経由）。
 
 「Excel 経由」（旧 VBA と同じ）にした時は、見えない Excel を 1 つ起動して命令を送り、毎秒「xls ファイル」「ツールの Excel に届いたブック」「開いている Excel に届いた保存前の Page1 ブック」を確かめます。
 
@@ -153,7 +154,7 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 
 | コード | 意味 | コード | 意味 |
 |---|---|---|---|
-| RNE-001 | RNE ファイルが見つからない | XLS-001 | SymNavi の結果（xls）を読めない（ACE・シート名） |
+| RNE-001 | RNE ファイルが見つからない | XLS-001 | SymNavi の結果（xls）を読めない（壊れた xls。予備の ACE も失敗） |
 | SYM-001 | SymNavi.exe が見つからない | TSV-001 / 002 | データの形が想定と違う / 検証用 TSV が無い |
 | SYM-002 | SymNavi に接続できない（ログイン・起動） | DB-001 | SQLite を作れない |
 | SYM-003 | SymNavi が RNE を開けない | PUB-001 / 002 | 配布先に届かない / 置き換えられない |

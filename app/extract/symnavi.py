@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..config import CscriptConfig, SymNaviConfig
 from . import dde, winwatch
+from ..transform import xls_reader
 
 log = logging.getLogger(__name__)
 
@@ -526,6 +527,18 @@ class SymNaviExtractor(Extractor):
                     "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004")
             api.pump(1.0)
 
+    def _xls_by_ace(self, out: Path, tsv: Path, report) -> None:
+        """予備: ACE（cscript + xls_to_tsv.vbs）で xls を読む。"""
+        def tsv_line(line: str) -> None:
+            if line.startswith("progress rows="):
+                try:
+                    n = int(line.split("=")[1])
+                    report(min(0.95, 0.6 + 0.35 * min(1.0, n / 20000)), f"xls を読み込み中 {n:,} 行")
+                except ValueError:
+                    pass
+
+        self.runner.run(VBS_DIR / "xls_to_tsv.vbs", [str(out), self.cfg.sheet_name, str(tsv)], on_line=tsv_line)
+
     @staticmethod
     def _raise_if_symnavi_error(dialog: Dict[str, str], out: Path, fmt: str) -> None:
         if dialog.get("error"):
@@ -589,7 +602,8 @@ class SymNaviExtractor(Extractor):
         # SymNavi に保存させるフォルダは %LOCALAPPDATA% の外（既定はツールのフォルダの work）。
         # Microsoft Store 版の Python では、Python が AppData に作ったフォルダは Python 専用の場所に振り替えられ、
         # SymNavi からは見えないため「集計値を…に保存できませんでした」になる（実機で確認）。旧 VBA もブックの隣に保存していた
-        save_dir = Path(self.cfg.save_dir) if self.cfg.save_dir else work_dir
+        # 展開されていない書き方（{DATA} など。設定を通さずに作った時）のままなら作業フォルダを使う
+        save_dir = Path(self.cfg.save_dir) if self.cfg.save_dir and "{" not in self.cfg.save_dir else work_dir
         save_dir.mkdir(parents=True, exist_ok=True)
         out = save_dir / f"{tag[:8]}{ext}"
         # TSV も同じフォルダに置く（Excel 経由のとき cscript が書く。cscript からも %LOCALAPPDATA% の中は見えないことがある）
@@ -640,22 +654,24 @@ class SymNaviExtractor(Extractor):
                 raise ExtractError(f"SymNavi の保存結果がありません: {out}", "SYM-004")
             log.info("SymNavi の保存結果: %s (%d bytes, 形式 %s)", out, out.stat().st_size, fmt)
 
-            if fmt in ("TXT", "CSV"):
-                report(0.7, f"SymNavi の結果を読み込んでいます ({out.stat().st_size:,} bytes)")
-                n_rows, n_cols = text_to_tsv(out, tsv, fmt)
-                log.info("テキストから TSV へ: %d 行 × %d 列", n_rows, n_cols)
+            # 指定した形式ではなく、ファイルの中身で読み方を決める（SymNavi は TXT を指定しても xls で保存することがある）
+            size = out.stat().st_size
+            if xls_reader.is_xls(out):
+                report(0.7, f"SymNavi の結果（Excel 97-2003）を読み込んでいます ({size:,} bytes)")
+                try:
+                    n_rows, n_cols, sheet = xls_reader.xls_to_tsv(out, tsv, self.cfg.sheet_name)
+                    log.info("xls（シート %s）から TSV へ: %d 行 × %d 列（Python で読込。ACE は使わない）", sheet, n_rows, n_cols)
+                    if sheet != self.cfg.sheet_name:
+                        log.warning("シート「%s」が無いため、シート「%s」を読みました", self.cfg.sheet_name, sheet)
+                except xls_reader.XlsFormatError as e:
+                    if sys.platform != "win32":
+                        raise ExtractError(f"SymNavi の結果（xls）を読めません: {e}", "XLS-001") from e
+                    log.warning("Python で xls を読めないため、ACE（xls_to_tsv.vbs）で読みます: %s", e)
+                    self._xls_by_ace(out, tsv, report)
             else:
-                report(0.6, f"xls を読み込んでいます ({out.stat().st_size:,} bytes)")
-
-                def tsv_line(line: str) -> None:
-                    if line.startswith("progress rows="):
-                        try:
-                            n = int(line.split("=")[1])
-                            report(min(0.95, 0.6 + 0.35 * min(1.0, n / 20000)), f"xls を読み込み中 {n:,} 行")
-                        except ValueError:
-                            pass
-
-                self.runner.run(VBS_DIR / "xls_to_tsv.vbs", [str(out), self.cfg.sheet_name, str(tsv)], on_line=tsv_line)
+                report(0.7, f"SymNavi の結果（テキスト）を読み込んでいます ({size:,} bytes)")
+                n_rows, n_cols = text_to_tsv(out, tsv, "CSV" if fmt == "CSV" else "TXT")
+                log.info("テキストから TSV へ: %d 行 × %d 列", n_rows, n_cols)
             report(1.0, "抽出完了")
             if not tsv.exists():
                 raise ExtractError(f"TSV が作られませんでした: {tsv}", "XLS-001" if fmt == "BIFF" else "TSV-001")
@@ -679,6 +695,8 @@ def text_to_tsv(src: Path, dst: Path, fmt: str = "TXT", encoding: str = "cp932")
     import csv
     import io
     raw = src.read_bytes()
+    if b"\x00" in raw[:4096]:
+        raise ExtractError(f"SymNavi の結果がテキストではありません（{src.name}、先頭 {raw[:8].hex()}）", "TSV-001")
     if raw.startswith(b"\xef\xbb\xbf"):
         text = raw[3:].decode("utf-8", errors="replace")
     else:

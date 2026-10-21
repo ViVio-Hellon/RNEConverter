@@ -632,3 +632,10 @@ Python (標準ライブラリ)
 - 全体 % は RNE ごとの進み具合の平均にし、並べても逆戻りしない。中断は生成の前・配布の前で止める。
 - 実行記録のログ行は、スレッドごとに「どの RNE の行か」を付ける（並べた生成の行が別の RNE の行に混ざらない）。
 - Python は計算を同時に 1 つしかしないので、生成どうしは速くならない。速くなるのは「SymNavi を待っている間に、前の RNE の生成を済ませる」分。
+
+### 18-18. SymNavi の結果は中身で読み方を決める。xls は Python で読む（2026-10-21）
+
+実機で SQLite 生成が「the query contains a null character」、列名「ﾐﾏ爍ｱ」で失敗。SymNavi はタブ区切り（TXT）を指定しても Excel 97-2003 で保存していた（「ﾐﾏ爍ｱ」は xls の先頭 8 バイト）。詳細は `docs/02_Navigator調査.md` 10 章。対応:
+- 保存結果の先頭を見て、xls なら xls、テキストならテキストとして読む（指定・拡張子は信じない）。
+- xls（BIFF8）を Python 標準ライブラリだけで読む（`app/transform/xls_reader.py`）。ACE・Excel・追加ライブラリは不要。Windows で読めない xls の時だけ ACE（xls_to_tsv.vbs）を予備に使う。
+- 既定の保存形式を旧 VBA と同じ BIFF に戻した。

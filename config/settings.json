@@ -18,7 +18,7 @@
     "startup_wait_sec": 30,
     "dde_timeout_sec": 120,
     "dde_client": "python",
-    "save_format": "TXT",
+    "save_format": "BIFF",
     "save_dir": "{DATA}/work"
   },
   "cscript": {
