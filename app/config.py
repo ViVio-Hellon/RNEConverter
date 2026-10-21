@@ -61,6 +61,7 @@ class OutputConfig:
     also_write_local_copy: bool = True
     also_write_csv: bool = False       # SQLite を読めないツール向けに <出力名>.csv も配布する
     csv_encoding: str = "cp932"        # Excel / VBA がそのまま開ける既定。utf-8-sig も可
+    parallel_build: bool = True        # 取り出し（SymNavi・1 本ずつ）の間に、済んだ RNE の変換・生成・配布を並べて進める
 
 
 @dataclass

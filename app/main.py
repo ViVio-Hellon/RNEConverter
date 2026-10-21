@@ -20,6 +20,7 @@ import logging
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -68,8 +69,9 @@ def make_extractor(s: Settings, mode_override: Optional[str] = None) -> Extracto
     return SymNaviExtractor(s.symnavi, s.credentials, VbsRunner(s.cscript))
 
 
-def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter,
+def extract_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter,
                 index: int = 0, total: int = 1, recorder: Optional[RunRecorder] = None) -> Dict[str, object]:
+    """前半: SymNavi から取り出す（SymNavi は 1 つずつしか動かせないので、これは必ず 1 本ずつ）。"""
     from .web.checks import resolve_rne
     rne_path = resolve_rne(Path(s.extract.rne_dir), entry.rne)
     if recorder is not None:
@@ -93,6 +95,26 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
     scope.update("extract", 0.0, "開始")
     tsv = extractor.extract(rne_path, entry.output, paths.work, progress=ext_progress)
 
+    return {"entry": entry, "rne_path": rne_path, "tsv": tsv, "t0": t0, "scope": scope, "table": table}
+
+
+# 配布（共有フォルダのロック）は 1 本ずつ。同じプロセスの中で並んだ生成どうしが、共有ロックを取り合わないように
+_publish_lock = threading.Lock()
+
+
+def build_rne(s: Settings, ctx: Dict[str, object], extractor: Extractor, paths: AppPaths, reporter: Reporter,
+              recorder: Optional[RunRecorder] = None, cancel: Optional[threading.Event] = None) -> Dict[str, object]:
+    """後半: 変換 → SQLite 生成 → 配布。次の RNE の取り出しと並べて走らせてよい。
+    中断されたら、段階の区切り（生成の前・配布の前）で止める（配布し終えたものは残る）。"""
+    def check_cancel(where: str) -> None:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled(f"利用者が中断しました（{where}の前）")
+
+    entry = ctx["entry"]
+    rne_path, tsv, t0, scope, table = ctx["rne_path"], ctx["tsv"], ctx["t0"], ctx["scope"], ctx["table"]
+    if recorder is not None:
+        recorder.bind(entry.output)
+
     reporter.item(entry.output, "running", "変換中")
     reporter.stage(f"{entry.output}: 変換中")
     scope.update("convert", 0.1, "TSV を読み込み中")
@@ -111,6 +133,7 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
     }
     if recorder is not None:
         meta["run_id"] = recorder.run_id
+    check_cancel("SQLite 生成")
     reporter.item(entry.output, "running", "SQLite 生成中")
     reporter.stage(f"{entry.output}: SQLite を生成中")
     scope.update("build", 0.0, "SQLite を生成中")
@@ -118,10 +141,11 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
                            key_columns=entry.key_columns, journal_mode=s.output.journal_mode,
                            progress=lambda frac, text: scope.update("build", frac, text))
 
+    check_cancel("配布")
     reporter.item(entry.output, "running", "配布中")
     reporter.stage(f"{entry.output}: 共有フォルダへ配布中")
     scope.update("publish", 0.1, f"{s.output.save_dir} へコピー中")
-    with ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
+    with _publish_lock, ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
         published = publish(local_db, Path(s.output.save_dir), entry.output,
                             retries=s.output.replace_retries, wait_sec=s.output.replace_wait_sec,
                             keep_versions=s.output.keep_versions)
@@ -130,7 +154,7 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
         reporter.stage(f"{entry.output}: CSV を配布中")
         local_csv = local_db.with_suffix(".csv")
         write_csv(local_csv, columns, rows, s.output.csv_encoding)
-        with ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
+        with _publish_lock, ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
             publish(local_csv, Path(s.output.save_dir), entry.output, retries=s.output.replace_retries,
                     wait_sec=s.output.replace_wait_sec, keep_versions=s.output.keep_versions, ext=".csv")
         try:
@@ -153,6 +177,15 @@ def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
         pass
     return {"output": entry.output, "rows": count, "columns": len(columns), "published": str(published),
             "seconds": round(time.time() - t0, 1), "status": "ok"}
+
+
+
+
+def process_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, reporter: Reporter,
+                index: int = 0, total: int = 1, recorder: Optional[RunRecorder] = None) -> Dict[str, object]:
+    """取り出しから配布まで 1 本分（並べない時）。"""
+    ctx = extract_rne(s, entry, extractor, paths, reporter, index, total, recorder)
+    return build_rne(s, ctx, extractor, paths, reporter, recorder)
 
 
 class Cancelled(Exception):
@@ -230,36 +263,73 @@ def _run_job_body(s: Settings, paths: AppPaths, reporter: Reporter, only, mode_o
         rec.note_error("RNE 一覧", msg, "CFG-001")
     for entry in targets:
         reporter.item(entry.output, "waiting", entry.rne)
-    for i, entry in enumerate(targets, 1):
-        if cancel is not None and cancel.is_set():
-            state["cancelled"] = True
-            for rest in targets[i - 1:]:
-                reporter.item(rest.output, "error", "中断")
-            errors.append("利用者が中断しました")
-            break
-        reporter.step(i - 1, len(targets), f"{entry.output} ({entry.rne})")
-        t_start = time.time()
-        try:
-            r = process_rne(s, entry, extractor, paths, reporter, index=i - 1, total=len(targets), recorder=rec)
-            results.append(r)
-            rec.item_done(entry.output, r)
-            reporter.item(entry.output, "ok", f"{r['rows']:,} 行 / {r['seconds']} 秒")
-        except Exception as e:  # noqa: BLE001  1 本の失敗で残りを止めない
-            was_cancel = cancel is not None and cancel.is_set()
-            info = rec.item_failed(entry.output, e, cancelled=was_cancel)
-            if isinstance(e, EXPECTED_ERRORS) or was_cancel:
-                log.error("%s 失敗 [%s %s / %s]: %s", entry.output, info["code"], title_of(info["code"]),
-                          phase_label(info["phase"]), e)
-            else:
-                log.error("%s 失敗 [%s / %s]: %s", entry.output, info["code"], phase_label(info["phase"]), e,
-                          exc_info=True)
-            msg = info["message"] if was_cancel else str(e)
+    lock = threading.Lock()
+
+    def failed(entry, e: BaseException, t_start: float) -> None:
+        was_cancel = cancel is not None and cancel.is_set()
+        info = rec.item_failed(entry.output, e, cancelled=was_cancel)
+        if isinstance(e, EXPECTED_ERRORS) or was_cancel:
+            log.error("%s 失敗 [%s %s / %s]: %s", entry.output, info["code"], title_of(info["code"]),
+                      phase_label(info["phase"]), e)
+        else:
+            log.error("%s 失敗 [%s / %s]: %s", entry.output, info["code"], phase_label(info["phase"]), e,
+                      exc_info=(type(e), e, e.__traceback__))
+        msg = info["message"] if was_cancel else str(e)
+        with lock:
             results.append({"output": entry.output, "status": "error", "error": msg, "code": info["code"]})
             errors.append(f"{entry.output}: {msg}")
-            reporter.item(entry.output, "error", f"[{info['code']}] {msg[:120]} ({time.time() - t_start:.0f} 秒)")
             if was_cancel:
                 state["cancelled"] = True
-        reporter.step(i, len(targets), f"{entry.output} 完了")
+        reporter.item(entry.output, "error", f"[{info['code']}] {msg[:120]} ({time.time() - t_start:.0f} 秒)")
+
+    def succeeded(entry, r: Dict[str, object]) -> None:
+        with lock:
+            results.append(r)
+        rec.item_done(entry.output, r)
+        reporter.item(entry.output, "ok", f"{r['rows']:,} 行 / {r['seconds']} 秒")
+
+    # SymNavi からの取り出しは 1 本ずつ（SymNavi は同時に 1 つしか動かせない）。
+    # 取り出し終わった RNE の変換・SQLite 生成・配布は、次の RNE の取り出しと並べて別のスレッドで進める
+    reporter._fractions = {}   # type: ignore[attr-defined]  全体 % を RNE ごとの平均にする（並べても逆戻りしない）
+    parallel = bool(getattr(s.output, "parallel_build", True)) and len(targets) > 1
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="build") if parallel else None
+    futures = []
+
+    def run_build(entry, ctx, t_start: float) -> None:
+        try:
+            succeeded(entry, build_rne(s, ctx, extractor, paths, reporter, recorder=rec, cancel=cancel))
+        except Exception as e:  # noqa: BLE001
+            failed(entry, e, t_start)
+
+    try:
+        for i, entry in enumerate(targets, 1):
+            if cancel is not None and cancel.is_set():
+                with lock:
+                    state["cancelled"] = True
+                    errors.append("利用者が中断しました")
+                for rest in targets[i - 1:]:
+                    reporter.item(rest.output, "error", "中断")
+                break
+            reporter.step(i - 1, len(targets), f"{entry.output} ({entry.rne})")
+            t_start = time.time()
+            try:
+                ctx = extract_rne(s, entry, extractor, paths, reporter, index=i - 1, total=len(targets), recorder=rec)
+            except Exception as e:  # noqa: BLE001  1 本の失敗で残りを止めない
+                failed(entry, e, t_start)
+                continue
+            if pool is not None:
+                reporter.item(entry.output, "running", "変換・生成・配布中（次の RNE と並行）")
+                futures.append(pool.submit(run_build, entry, ctx, t_start))
+            else:
+                run_build(entry, ctx, t_start)
+            reporter.step(i, len(targets), f"{entry.output} 取り出し完了")
+    finally:
+        if pool is not None:
+            for f in futures:
+                f.result()   # run_build は例外を外に出さない
+            pool.shutdown(wait=True)
+    if state.get("cancelled") and "利用者が中断しました" not in errors:
+        errors.append("利用者が中断しました")
     reporter.progress(100.0, 100.0, "すべての処理が終わりました")
 
     if cancel is not None and cancel.is_set():

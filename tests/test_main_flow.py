@@ -66,6 +66,63 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+class PipelineTest(unittest.TestCase):
+    """SymNavi からの取り出しは 1 本ずつ、済んだ RNE の生成・配布は次の取り出しと並べて進む。"""
+
+    def test_build_overlaps_next_extraction(self):
+        import time as _t
+        from unittest import mock
+        from app import main as app_main
+        from app import runlog
+        from app.extract.symnavi import TsvDirExtractor
+        case = MainFlowTest("test_only_filter")
+        case.setUp()
+        try:
+            for n in ("B", "C"):
+                shutil.copy(FIXTURE, case.rne_dir / f"{n}.tsv")
+                (case.rne_dir / f"{n}.RNE").write_text("x", encoding="utf-8")
+            case.settings.rne_list = [RneEntry(rne="SAMPLE.RNE", output="SAMPLE"), RneEntry(rne="B.RNE", output="B"),
+                                      RneEntry(rne="C.RNE", output="C")]
+            case.settings.log.dir = str(case.paths.logs)
+            orig_extract, orig_build = TsvDirExtractor.extract, app_main.build_database
+            active = {"extract": 0, "build": 0, "overlap": False}
+
+            def slow_extract(self, *a, **k):
+                active["extract"] += 1
+                if active["build"]:
+                    active["overlap"] = True
+                _t.sleep(0.4)
+                active["extract"] -= 1
+                return orig_extract(self, *a, **k)
+
+            def slow_build(*a, **k):
+                active["build"] += 1
+                if active["extract"]:
+                    active["overlap"] = True
+                _t.sleep(0.4)
+                try:
+                    return orig_build(*a, **k)
+                finally:
+                    active["build"] -= 1
+
+            with mock.patch.object(TsvDirExtractor, "extract", slow_extract), \
+                 mock.patch.object(app_main, "build_database", slow_build):
+                t0 = _t.time()
+                rc = run_job(case.settings, case.paths, ConsoleReporter())
+                took = _t.time() - t0
+            self.assertEqual(rc, 0)
+            self.assertTrue(active["overlap"], "生成と次の取り出しが並んでいない")
+            self.assertLess(took, 2.2)                     # 1 本ずつなら 0.8 秒 × 3 = 2.4 秒以上
+            for n in ("SAMPLE", "B", "C"):
+                self.assertTrue((case.share / f"{n}.sqlite3").exists())
+            rec = runlog.load_run(runlog.list_runs(case.paths.logs, case.paths.logs)["runs"][0]["run_id"],
+                                  case.paths.logs, case.paths.logs)
+            b_lines = [e["msg"] for e in rec["events"] if e.get("item") == "SAMPLE"]
+            self.assertTrue(any("sqlite 生成" in m for m in b_lines))   # 並べた生成の行も、その RNE の行として記録
+        finally:
+            case.tearDown()
+
+
 if __name__ == "__main__":
     unittest.main()
 

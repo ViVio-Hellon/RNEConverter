@@ -33,6 +33,9 @@ class Reporter:
     def fail(self, text: str) -> None: ...
 
 
+_frac_lock = threading.Lock()
+
+
 class ProgressScope:
     """1 本の RNE の中で、段階ごとの % を全体 % に写す小道具。
 
@@ -56,7 +59,14 @@ class ProgressScope:
                 pass
         lo, hi = self.RANGES[phase]
         cur = lo + (hi - lo) * max(0.0, min(1.0, frac))
-        overall = (self.index + cur / 100.0) / self.total * 100.0
+        shared = getattr(self.r, "_fractions", None)
+        if shared is not None:
+            # 生成を並べて走らせる時: RNE ごとの進み具合の平均を全体にする（逆戻りしない）
+            with _frac_lock:
+                shared[self.index] = max(shared.get(self.index, 0.0), cur / 100.0)
+                overall = sum(shared.values()) / self.total * 100.0
+        else:
+            overall = (self.index + cur / 100.0) / self.total * 100.0
         self.r.progress(overall, cur, text)
 
 
