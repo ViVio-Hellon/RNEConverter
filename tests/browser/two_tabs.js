@@ -111,7 +111,7 @@ async function waitHealth(ms = 15000) {
   const resA = await A.textContent("#result"); const resB = await B.textContent("#result");
   check("両タブに同じ完了メッセージ", resA === resB && resA.includes("配布しました"), resA.slice(0, 90));
   const files = fs.readdirSync(path.join(DIR, "share")).sort();
-  check("配布先に sqlite3 と csv が 3 本ずつ", ["SIKAHIKI", "SIKALOT", "SIKAODR"].every((n) => files.includes(n + ".sqlite3") && files.includes(n + ".csv")), files.join(","));
+  check("配布先は既定で .sqlite3 だけ（.csv・.current.json は置かない）", files.join(",") === "SIKAHIKI.sqlite3,SIKALOT.sqlite3,SIKAODR.sqlite3", files.join(","));
   await A.screenshot({ path: path.join(DIR, "shot_run_done.png"), fullPage: true });
   await B.click("#tab-log");
   const logB = await B.textContent("#log");

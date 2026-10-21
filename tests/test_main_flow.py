@@ -65,6 +65,36 @@ class MainFlowTest(unittest.TestCase):
         rc = run_job(self.settings, self.paths, ConsoleReporter(), only=["SAMPLE"])
         self.assertEqual(rc, 0)
 
+    def test_default_writes_only_sqlite(self):
+        """既定は .sqlite3 だけ。.csv も .current.json も置かない。前に書いた .current.json は消す。"""
+        s = self.settings
+        s.output = type(s.output)(save_dir=str(self.share), replace_wait_sec=0)
+        (self.share / "SAMPLE.current.json").write_text('{"file": "SAMPLE.20260101T000000.sqlite3"}', encoding="utf-8")
+        rc = run_job(s, self.paths, ConsoleReporter(), only=["SAMPLE"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(p.name for p in self.share.iterdir()), ["SAMPLE.sqlite3"])
+
+    def test_pointer_when_chosen(self):
+        self.settings.output.also_write_csv = False
+        self.settings.output.write_pointer = True
+        run_job(self.settings, self.paths, ConsoleReporter(), only=["SAMPLE"])
+        self.assertEqual(sorted(p.name for p in self.share.iterdir()), ["SAMPLE.current.json", "SAMPLE.sqlite3"])
+
+    def test_csv_only(self):
+        self.settings.output.write_sqlite = False
+        rc = run_job(self.settings, self.paths, ConsoleReporter(), only=["SAMPLE"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(p.name for p in self.share.iterdir()), ["SAMPLE.csv"])
+        self.assertFalse((self.paths.backup / "SAMPLE.sqlite3").exists())
+
+    def test_nothing_chosen_is_a_setting_error(self):
+        from app.config import validate
+        self.settings.output.write_sqlite = False
+        self.settings.output.also_write_csv = False
+        with self.assertRaises(Exception) as cm:
+            validate(self.settings)
+        self.assertIn("出力するファイル", str(cm.exception))
+
 
 class PipelineTest(unittest.TestCase):
     """SymNavi からの取り出しは 1 本ずつ、済んだ RNE の生成・配布は次の取り出しと並べて進む。"""

@@ -180,9 +180,13 @@ class WebApp:
             rp = resolve_rne(rne_dir, str(r.get("rne") or "")) if r.get("rne") else None
             files = []
             if save_dir is not None and name:
-                files.append(str(save_dir / f"{name}.sqlite3"))
-                if form["output"]["also_write_csv"]:
+                o = form["output"]
+                if o.get("write_sqlite", True):
+                    files.append(str(save_dir / f"{name}.sqlite3"))
+                if o.get("also_write_csv"):
                     files.append(str(save_dir / f"{name}.csv"))
+                if o.get("write_sqlite", True) and o.get("write_pointer"):
+                    files.append(str(save_dir / f"{name}.current.json"))
             outputs.append({"output": name, "enabled": bool(r.get("enabled", True)), "rne": r.get("rne") or "",
                             "rne_path": str(rp or ""), "rne_state": state_of(lambda p=rp: is_file_safe(p)) if rp else "missing",
                             "files": files})

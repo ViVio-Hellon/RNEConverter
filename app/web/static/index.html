@@ -151,8 +151,15 @@
     <div class="field">
       <label for="f-save_dir">配布先フォルダ</label>
       <div class="with-btn"><input id="f-save_dir" data-k="output.save_dir" type="text" spellcheck="false"><button type="button" class="btn btn-small" data-pick="output.save_dir" data-pick-kind="dir">選ぶ…</button></div>
-      <p class="hint">ここに &lt;出力名&gt;.sqlite3（と .csv）を置きます。例: \\nlmsrvngy03\Read\【New】仕掛\台帳</p>
+      <p class="hint">ここに、下で選んだファイルを置きます。例: \\nlmsrvngy03\Read\【New】仕掛\台帳</p>
     </div>
+    <fieldset class="out-files">
+      <legend>出力するファイル（RNE ごと）</legend>
+      <label><input type="checkbox" data-k="output.write_sqlite"> &lt;出力名&gt;.sqlite3（SQLite。通常はこれだけ）</label>
+      <label><input type="checkbox" data-k="output.also_write_csv"> &lt;出力名&gt;.csv（SQLite を読めない Excel / VBA 向け）</label>
+      <label><input type="checkbox" data-k="output.write_pointer"> &lt;出力名&gt;.current.json（最新の案内）</label>
+      <p class="hint">.current.json は、誰かが .sqlite3 を開いていて差し替えられなかった時に「最新は &lt;出力名&gt;.&lt;時刻&gt;.sqlite3」と書いておくファイルです。読む側のツールがこれを見る作りの時だけ要ります。オフにすると、前に書いた .current.json は次の配布で消します（古いファイルを指したまま残さないため）。前に置いた .csv は消さないので、要らなければ手で消してください。</p>
+    </fieldset>
     <div class="row3">
       <div class="field"><label for="f-table_name">テーブル名</label><input id="f-table_name" data-k="output.table_name" type="text"></div>
       <div class="field"><label for="f-csv_encoding">CSV の文字コード</label>
@@ -160,7 +167,6 @@
       <div class="field"><label for="f-keep_versions">差し替えできない時に残す世代数</label><input id="f-keep_versions" data-k="output.keep_versions" type="number" min="0" max="50"></div>
     </div>
     <div class="checks-inline">
-      <label><input type="checkbox" data-k="output.also_write_csv"> CSV も一緒に配布する（SQLite を読めない Excel / VBA 向け）</label>
       <label><input type="checkbox" data-k="output.empty_as_null"> 空の値を NULL にする（オフ = 空文字のまま。現行の accdb と同じ）</label>
       <label><input type="checkbox" data-k="lock.share_lock"> 配布中は共有フォルダにロックを置き、他の PC と同時に配布しない</label>
       <label><input type="checkbox" data-k="output.also_write_local_copy"> 配布したファイルの控えをこの PC にも残す</label>
@@ -217,11 +223,12 @@
     <div class="table-wrap">
     <table class="rne-table">
       <colgroup><col class="w-en"><col><col class="w-out"><col class="w-key"><col class="w-del"></colgroup>
-      <thead><tr><th class="c-en">有効</th><th>RNE ファイル（名前だけ＝RNE フォルダの中／フルパスも可）</th><th>出力名</th><th>キー列（カンマ区切り）</th><th></th></tr></thead>
+      <thead><tr><th class="c-en">有効</th><th>RNE ファイル（名前だけ＝RNE フォルダの中／フルパスも可）</th><th>出力名</th><th>キー列（任意・カンマ区切り）</th><th></th></tr></thead>
       <tbody id="rne-rows"></tbody>
     </table>
     </div>
     <p class="hint">RNE ごとに、使う RNE ファイルを指定します。「選ぶ…」でどのフォルダのファイルでも選べます（RNE フォルダの中なら名前だけ、外ならフルパスで入ります）。各行の下に、実際に探す場所と見つかったかどうかが出ます。出力名が配布先のファイル名になります（例: SIKAHIKI → SIKAHIKI.sqlite3）。</p>
+    <p class="hint"><b>キー列</b>は、SQLite に<b>索引</b>（本の索引と同じ、探すための目次）を作る列です。読む側がその列で探す・つなぐ（例: 引当番号で 1 件引く）時に速くなります。<b>空でも出力の中身は同じ</b>で、索引が無いだけです（数千行なら差はほぼ感じません）。重複を禁止したり、並び順を決めたりはしません。書いた列名がデータに無い時も止めず、ログに残して索引だけ作りません。</p>
   </div>
 
   <div class="card">

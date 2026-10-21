@@ -639,3 +639,11 @@ Python (標準ライブラリ)
 - 保存結果の先頭を見て、xls なら xls、テキストならテキストとして読む（指定・拡張子は信じない）。
 - xls（BIFF8）を Python 標準ライブラリだけで読む（`app/transform/xls_reader.py`）。ACE・Excel・追加ライブラリは不要。Windows で読めない xls の時だけ ACE（xls_to_tsv.vbs）を予備に使う。
 - 既定の保存形式を旧 VBA と同じ BIFF に戻した。
+
+### 18-19. 出力するファイルを選ぶ（2026-10-21）
+
+実機で 3 本とも配布まで成功。利用者から「.sqlite3 だけでいい。.csv・.current.json は要らない。出力ファイルを選べるように」。対応:
+- 設定 →「出力するファイル」に `.sqlite3`（`output.write_sqlite`、既定オン）・`.csv`（`output.also_write_csv`、既定オフ）・`.current.json`（`output.write_pointer`、既定オフ）を並べた。SQLite か CSV のどちらかは必須。
+- `.current.json` を書かない設定の時は、前に書いた `.current.json`（このツールの形式のもの）を次の配布で消す。古い世代ファイルを指したまま残ると、読む側が古いデータを見るため。前に置いた `.csv` は消さない（利用者が手で消す）。
+- 差し替えできず世代ファイル（`<出力名>.<時刻>.sqlite3`）にした時、`.current.json` を書かない設定なら「読む側は古いファイルを見たまま」とログに残す。
+- 「キー列」は SQLite の索引を作る列（任意）。空でも出力の中身は同じ。画面に説明を足した。

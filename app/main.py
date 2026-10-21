@@ -133,36 +133,46 @@ def build_rne(s: Settings, ctx: Dict[str, object], extractor: Extractor, paths: 
     }
     if recorder is not None:
         meta["run_id"] = recorder.run_id
-    check_cancel("SQLite 生成")
-    reporter.item(entry.output, "running", "SQLite 生成中")
-    reporter.stage(f"{entry.output}: SQLite を生成中")
-    scope.update("build", 0.0, "SQLite を生成中")
-    count = build_database(local_db, table, columns, types, rows, meta=meta,
-                           key_columns=entry.key_columns, journal_mode=s.output.journal_mode,
-                           progress=lambda frac, text: scope.update("build", frac, text))
+    out = s.output
+    lock_dir = Path(out.save_dir)
+
+    def _publish(local: Path, ext: str) -> Path:
+        with _publish_lock, ShareLock(lock_dir, enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
+            return publish(local, lock_dir, entry.output, retries=out.replace_retries, wait_sec=out.replace_wait_sec,
+                           keep_versions=out.keep_versions, ext=ext, pointer=out.write_pointer)
+
+    published = None
+    count = len(rows)
+    if out.write_sqlite:
+        check_cancel("SQLite 生成")
+        reporter.item(entry.output, "running", "SQLite 生成中")
+        reporter.stage(f"{entry.output}: SQLite を生成中")
+        scope.update("build", 0.0, "SQLite を生成中")
+        count = build_database(local_db, table, columns, types, rows, meta=meta,
+                               key_columns=entry.key_columns, journal_mode=out.journal_mode,
+                               progress=lambda frac, text: scope.update("build", frac, text))
+    else:
+        scope.update("build", 1.0, "SQLite は出力しない設定")
 
     check_cancel("配布")
     reporter.item(entry.output, "running", "配布中")
     reporter.stage(f"{entry.output}: 共有フォルダへ配布中")
-    scope.update("publish", 0.1, f"{s.output.save_dir} へコピー中")
-    with _publish_lock, ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
-        published = publish(local_db, Path(s.output.save_dir), entry.output,
-                            retries=s.output.replace_retries, wait_sec=s.output.replace_wait_sec,
-                            keep_versions=s.output.keep_versions)
-    scope.update("publish", 0.7 if s.output.also_write_csv else 1.0, f"配布完了: {published.name}")
-    if s.output.also_write_csv:
+    scope.update("publish", 0.1, f"{out.save_dir} へコピー中")
+    if out.write_sqlite:
+        published = _publish(local_db, ".sqlite3")
+        scope.update("publish", 0.7 if out.also_write_csv else 1.0, f"配布完了: {published.name}")
+    if out.also_write_csv:
         reporter.stage(f"{entry.output}: CSV を配布中")
         local_csv = local_db.with_suffix(".csv")
-        write_csv(local_csv, columns, rows, s.output.csv_encoding)
-        with _publish_lock, ShareLock(Path(s.output.save_dir), enabled=s.lock.share_lock, stale_minutes=s.lock.stale_minutes):
-            publish(local_csv, Path(s.output.save_dir), entry.output, retries=s.output.replace_retries,
-                    wait_sec=s.output.replace_wait_sec, keep_versions=s.output.keep_versions, ext=".csv")
+        write_csv(local_csv, columns, rows, out.csv_encoding)
+        csv_published = _publish(local_csv, ".csv")
+        published = published or csv_published
         try:
             local_csv.unlink()
         except OSError:
             pass
         scope.update("publish", 1.0, "CSV 配布完了")
-    if s.output.also_write_local_copy:
+    if out.write_sqlite and out.also_write_local_copy:
         keep = paths.backup / f"{entry.output}.sqlite3"
         try:
             import shutil
@@ -170,7 +180,8 @@ def build_rne(s: Settings, ctx: Dict[str, object], extractor: Extractor, paths: 
         except OSError as e:
             log.warning("ローカル控えのコピーに失敗: %s", e)
     try:
-        local_db.unlink()
+        if local_db.exists():
+            local_db.unlink()
         if extractor.__class__ is SymNaviExtractor:
             tsv.unlink()
     except OSError:

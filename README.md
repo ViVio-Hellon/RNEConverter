@@ -58,7 +58,7 @@ RNEConverter/
 ## セットアップ
 
 1. Python 3.8 以上を用意する（追加パッケージ不要）。
-2. `rne/` に RNE ファイルを置き、`config/rne_list.json` の `rne` / `output` / `key_columns` を合わせる。
+2. `rne/` に RNE ファイルを置き、`config/rne_list.json` の `rne` / `output` / `key_columns` を合わせる。`key_columns`（画面の「キー列」）は任意で、SQLite に索引を作る列。空でも出力の中身は同じ（その列で探す時の速さだけが変わる）。
 3. `config/settings.json` の `output.save_dir`（配布先の共有フォルダ）と `symnavi.*` を確認する。
    ACE OLEDB が 32bit の場合は `cscript.path` を `C:\Windows\SysWOW64\cscript.exe` にする。
 4. SymNavi の ID / パスワードを登録する。どれか 1 つでよい。
@@ -174,11 +174,11 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 | 読む側 | SQLite の読み方 |
 |---|---|
 | Python | 標準の `sqlite3`。`app/store/reader.py` をそのまま使える |
-| Excel / VBA / Access | ACE では SQLite を読めない。SQLite ODBC ドライバを入れるか、設定タブの「CSV も一緒に配布する」を有効にして `<出力名>.csv`（既定 cp932）を読む |
+| Excel / VBA / Access | ACE では SQLite を読めない。SQLite ODBC ドライバを入れるか、設定タブ →「出力するファイル」で .csv にチェックを入れて `<出力名>.csv`（既定 cp932）を読む |
 | Power Query / BI ツール | ODBC ドライバ経由、または CSV |
 | 他の Python ツール | `sqlite3` で直接。`_meta.generated_at` で鮮度を確認 |
 
-CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。
+出力するファイルは設定タブ →「出力するファイル」で選びます（既定は `<出力名>.sqlite3` だけ。`.csv` と `.current.json` は選んだ時だけ）。CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。
 
 ## python-web-tools（梱包資材総合ツール）との整合
 
@@ -249,6 +249,6 @@ node tests\browser\two_tabs.js C:\temp\rne_webtest
 | 日付変更・マスタ更新 | 設定は実行ごとに読む。一時ファイル名は時刻 + PID |
 | SQLite のロック / database is locked | 書込は 1 プロセス・1 トランザクション。読む側は `reader.with_retry` で待って再試行 |
 | 同時更新によるデータ消失 | 同時更新が存在しない構成（単一ライター） |
-| 書込待ち・リトライ | 差し替えは `replace_retries` 回、失敗時は世代ファイル + `.current.json` |
+| 書込待ち・リトライ | 差し替えは `replace_retries` 回、失敗時は世代ファイル（`.current.json` は `output.write_pointer` を選んだ時だけ） |
 | 読取中に別 PC が書く | 差し替え方式なので読む側は常に完成ファイルを見る。開いたままにしないこと |
 | 共有フォルダ上の SQLite の妥当性 | 単一ライター + 読み取り専用なら実用可。WAL は設定で拒否 |

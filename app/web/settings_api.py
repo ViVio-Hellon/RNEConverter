@@ -52,7 +52,9 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
             "save_dir": out.get("save_dir", ""),
             "table_name": out.get("table_name", "仕掛"),
             "empty_as_null": bool(out.get("empty_as_null", False)),
+            "write_sqlite": bool(out.get("write_sqlite", True)),
             "also_write_csv": bool(out.get("also_write_csv", False)),
+            "write_pointer": bool(out.get("write_pointer", False)),
             "csv_encoding": out.get("csv_encoding", "cp932"),
             "keep_versions": out.get("keep_versions", 3),
             "replace_retries": out.get("replace_retries", 10),
@@ -140,6 +142,8 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
     mode = _text(e.get("mode")) or "symnavi"
     if mode not in ("symnavi", "tsv_dir"):
         raise SettingsInputError(f"抽出方式が不正です: {mode}")
+    if not (bool(o.get("write_sqlite", True)) or bool(o.get("also_write_csv"))):
+        raise SettingsInputError("出力するファイルを 1 つ以上選んでください（SQLite か CSV）")
     enc = _text(o.get("csv_encoding")) or "cp932"
     if enc not in ("cp932", "utf-8-sig"):
         raise SettingsInputError(f"CSV の文字コードが不正です: {enc}")
@@ -149,7 +153,9 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "save_dir": _text(o.get("save_dir")),
             "table_name": _text(o.get("table_name")) or "仕掛",
             "empty_as_null": bool(o.get("empty_as_null")),
+            "write_sqlite": bool(o.get("write_sqlite", True)),
             "also_write_csv": bool(o.get("also_write_csv")),
+            "write_pointer": bool(o.get("write_pointer", False)),
             "csv_encoding": enc,
             "keep_versions": _int(o.get("keep_versions", 3), "残す世代数", 0, 50),
             "replace_retries": _int(o.get("replace_retries", 10), "再試行回数", 1, 100),
