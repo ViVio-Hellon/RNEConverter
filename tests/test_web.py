@@ -444,6 +444,37 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(code, 200)                  # 元のサーバーは生きている
         self.assertEqual(h["instance"], self.tab1.instance)
 
+    def test_second_launch_replaces_old_build(self):
+        # フォルダを新しい版に入れ替えた後の起動: 古い版の画面は終了させ、新しい版で起動し直す
+        from app import buildinfo
+        holder2, ready2 = {}, threading.Event()
+        with mock.patch.object(buildinfo, "current", lambda: "newbuild"):
+            th = threading.Thread(target=lambda: web_server.serve(
+                self.root, self.paths, "RNEWebTest", open_browser=False, port=0, ready=ready2, holder=holder2), daemon=True)
+            th.start()
+            self.assertTrue(ready2.wait(20), "新しい版が起動しない")
+        try:
+            self.thread.join(10)
+            self.assertFalse(self.thread.is_alive())                 # 古い版の画面は終わった
+            new = Client(holder2["url"])
+            code, h = new.call("/api/health", token=False)
+            self.assertEqual((code, h["build"]), (200, "newbuild"))
+            self.assertNotEqual(new.instance, self.tab1.instance)
+        finally:
+            holder2["app"].request_shutdown("test")
+            th.join(10)
+
+    def test_second_launch_keeps_old_build_while_running(self):
+        from app import buildinfo
+        self.slow = 1.5
+        self.tab1.call("/api/run", body={})
+        with mock.patch.object(buildinfo, "current", lambda: "newbuild"):
+            rc = web_server.serve(self.root, self.paths, "RNEWebTest", open_browser=False, port=0)
+        self.assertEqual(rc, 0)
+        code, h = self.tab1.call("/api/health", token=False)
+        self.assertEqual(h["instance"], self.tab1.instance)        # 実行中は入れ替えない
+        self.wait_done(self.tab1)
+
     def test_shutdown_refuses_while_running_then_force(self):
         self.slow = 1.0
         self.tab1.call("/api/run", body={})

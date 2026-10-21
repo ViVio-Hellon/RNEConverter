@@ -528,7 +528,7 @@
     const [lbl] = RESULT[rec.result] || [rec.result];
     $("hist-title").textContent = `${fmtTime(rec.started)}　${lbl}`;
     body.appendChild(kvList([["実行番号", rec.run_id], ["日時", `${fmtTime(rec.started)} 〜 ${fmtTime(rec.finished)}（${rec.seconds} 秒）`],
-      ["PC / 利用者", `${rec.host} / ${rec.user}`], ["ツールの版", rec.version], ["起動元", rec.trigger], ["結果", `${lbl}（rc=${rec.rc}）`]]));
+      ["PC / 利用者", `${rec.host} / ${rec.user}`], ["ツールの版", `${rec.version}${rec.build ? `（${rec.build}）` : ""}`], ["起動元", rec.trigger], ["結果", `${lbl}（rc=${rec.rc}）`]]));
 
     // 出力ごとの結果と段階
     const tbl = el("table", "items"); const th = el("thead"); const htr = el("tr");

@@ -331,9 +331,9 @@ def _flat_settings(snap: Dict[str, Any]) -> Dict[str, Any]:
 def changes_since(rec: Dict[str, Any], item: Dict[str, Any], ok_rec: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     ok_item = next((i for i in ok_rec.get("items", []) if i.get("output") == item.get("output")), {})
-    for k in ("host", "user", "version"):
+    for k in ("host", "user", "version", "build"):
         if rec.get(k) != ok_rec.get(k):
-            label = {"host": "PC", "user": "利用者", "version": "ツールの版"}[k]
+            label = {"host": "PC", "user": "利用者", "version": "ツールの版", "build": "ツールの中身（build）"}[k]
             out.append(f"{label}: {ok_rec.get(k)} → {rec.get(k)}")
     a, b = _flat_settings(ok_rec.get("settings", {})), _flat_settings(rec.get("settings", {}))
     for k in sorted(set(a) | set(b)):
@@ -434,7 +434,7 @@ def sheet_text(rec: Dict[str, Any], analysis: Dict[str, Any]) -> str:
     L.append(f"【なぜなぜ分析】RNE Converter 実行番号 {rec.get('run_id')}")
     L.append(f"発生日時　: {str(rec.get('started', '')).replace('T', ' ')} 〜 {str(rec.get('finished') or '').replace('T', ' ')}"
              f"（{rec.get('seconds')} 秒）")
-    L.append(f"PC / 利用者: {rec.get('host')} / {rec.get('user')}　ツール v{rec.get('version')}　起動元 {rec.get('trigger') or '-'}")
+    L.append(f"PC / 利用者: {rec.get('host')} / {rec.get('user')}　ツール v{rec.get('version')}（{rec.get('build') or '-'}）　起動元 {rec.get('trigger') or '-'}")
     L.append(f"結果　　　: {RESULT_LABEL.get(rec.get('result', ''), rec.get('result'))}（rc={rec.get('rc')}）")
     ok = [i for i in rec.get("items", []) if i.get("status") == "ok"]
     if ok:

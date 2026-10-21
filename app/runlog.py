@@ -42,6 +42,11 @@ WRITE_TIMEOUT_SEC = 10.0
 _last_id = {"base": "", "n": 0}
 
 
+def _build() -> str:
+    from .buildinfo import current
+    return current()
+
+
 def new_run_id(now: Optional[datetime] = None) -> str:
     """例: 20261001-091503-PC123（同じ秒に 2 回目なら 20261001-091503_2-PC123）。"""
     base = f"{(now or datetime.now()):%Y%m%d-%H%M%S}"
@@ -173,7 +178,7 @@ class RunRecorder(logging.Handler):
         self.current = ""
         self.rec: Dict[str, Any] = {
             "schema": SCHEMA, "run_id": self.run_id, "host": host_name(), "user": user_name(),
-            "version": __version__, "trigger": trigger, "started_by": started_by,
+            "version": __version__, "build": _build(), "trigger": trigger, "started_by": started_by,
             "started": _iso(self.t0), "finished": None, "seconds": None, "result": "running", "rc": None,
             "settings": {}, "environment": {}, "items": [], "errors": [], "events": [],
         }
@@ -189,8 +194,8 @@ class RunRecorder(logging.Handler):
         root.addHandler(self)
         self.rec["settings"] = settings_snapshot(s)
         self.rec["environment"] = environment(work_dir, s)
-        log.info("実行を開始します 実行番号=%s PC=%s 利用者=%s 版=%s 起動元=%s", self.run_id, self.rec["host"],
-                 self.rec["user"], __version__, self.rec["trigger"] or "-")
+        log.info("実行を開始します 実行番号=%s PC=%s 利用者=%s 版=%s（%s） 起動元=%s", self.run_id, self.rec["host"],
+                 self.rec["user"], __version__, self.rec["build"], self.rec["trigger"] or "-")
         pb = self.rec["environment"].get("processes_before")
         if pb:
             vis = self.rec["environment"].get("excel_with_window_before")
@@ -353,7 +358,8 @@ def summary(rec: Dict[str, Any]) -> Dict[str, Any]:
                       "seconds": it.get("seconds"), "code": e.get("code"), "phase": e.get("phase"),
                       "message": (e.get("message") or "")[:200]})
     return {"run_id": rec.get("run_id"), "host": rec.get("host"), "user": rec.get("user"),
-            "version": rec.get("version"), "trigger": rec.get("trigger"), "started": rec.get("started"),
+            "version": rec.get("version"), "build": rec.get("build"), "trigger": rec.get("trigger"),
+            "started": rec.get("started"),
             "finished": rec.get("finished"), "seconds": rec.get("seconds"), "result": rec.get("result"),
             "rc": rec.get("rc"), "items": items,
             "errors": [x[:200] for x in rec.get("errors", [])][:10]}

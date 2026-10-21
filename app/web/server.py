@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from .. import __version__, bootstate, config_store, diagnose, logsetup, runlog
+from .. import __version__, bootstate, buildinfo, config_store, diagnose, logsetup, runlog
 from ..config import ConfigError, load_settings
 from ..locking import LocalLock, LockHeld
 from ..paths import AppPaths
@@ -53,13 +53,14 @@ class WebApp:
         self.state = JobState()
         self.logbuf = LogBuffer()
         self.token = secrets.token_urlsafe(24)
-        self.instance = f"{os.getpid()}-{int(time.time())}"
+        self.instance = f"{os.getpid()}-{int(time.time())}-{secrets.token_hex(3)}"
         self.started_at = datetime.now().isoformat(timespec="seconds")
         self.last_seen = time.time()
         self.httpd: Optional[ThreadingHTTPServer] = None
         self.port = 0
         self.idle_exit_sec = 30 * 60
         self.shutdown_reason = ""
+        self.build = buildinfo.current()
 
     # ---------- 実行 ----------
     def start_run(self, only: Optional[list], started_by: str) -> Tuple[int, Dict[str, Any]]:
@@ -371,8 +372,9 @@ def make_handler(app: WebApp):
             if u.path == "/api/health":
                 if not self._host_ok():
                     return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
-                return self._json(200, {"app_id": app.app_id, "version": __version__, "pid": os.getpid(),
-                                        "ready": True, "instance": app.instance, "started": app.started_at})
+                return self._json(200, {"app_id": app.app_id, "version": __version__, "build": app.build,
+                                        "pid": os.getpid(), "ready": True, "instance": app.instance,
+                                        "started": app.started_at, "running": app.state.running})
             if u.path.startswith("/api/"):
                 if not self._guard(api=True):
                     return
@@ -419,7 +421,7 @@ def make_handler(app: WebApp):
                 body = (body.decode("utf-8")
                         .replace("{{TOKEN}}", app.token)
                         .replace("{{INSTANCE}}", app.instance)
-                        .replace("{{VERSION}}", __version__)).encode("utf-8")
+                        .replace("{{VERSION}}", f"{__version__} ({app.build})")).encode("utf-8")
             self._send(200, body, CONTENT_TYPES.get(target.suffix, "application/octet-stream"),
                        {"Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
                                                    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"})
@@ -549,7 +551,20 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
         except (OSError, ValueError):
             info = {}
         url = info.get("url")
-        if url and _probe(url, app_id):
+        health = _probe(url, app_id) if url else None
+        mine = buildinfo.current()
+        if health and health.get("build") != mine and not health.get("running"):
+            # フォルダを新しい版に入れ替えた後、古い版の画面が残っている。そのまま開くと古いコードで試すことになるので、
+            # 古い画面を終了させて、この新しい版で起動し直す
+            log.warning("動いている画面は古い版です（%s → %s）。終了させて新しい版で起動し直します",
+                        health.get("build"), mine)
+            bootstate.write("古い版の画面を終了しています", 40, directory=paths.runtime)
+            if _request_shutdown(url) and _wait_lock_free(paths.runtime, "web.lock", 20):
+                return serve(app_root, paths, app_id, open_browser=open_browser, port=port, ready=ready, holder=holder)
+            log.error("古い版の画面を終了できませんでした。そのまま開きます")
+        elif health and health.get("build") != mine:
+            log.warning("動いている画面は古い版ですが、実行中のため入れ替えません。終わってから起動し直してください")
+        if health:
             log.info("すでに起動しています。開いている画面を表示します: %s", url)
             bootstate.write("すでに起動しています。画面に移ります", 100, url=url, directory=paths.runtime)
             if open_browser:
@@ -639,6 +654,32 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
     return 0
 
 
+def _request_shutdown(url: str) -> bool:
+    """起動中の画面に終了を頼む（トークンは画面から 1 回取得する。同じ PC の同じユーザーだけが読める）。"""
+    try:
+        import re
+        with _LOCAL.open(url, timeout=3) as r:
+            html = r.read().decode("utf-8")
+        token = re.search(r'name="app-token" content="([^"]+)"', html).group(1)  # type: ignore[union-attr]
+        req = urllib.request.Request(url.rstrip("/") + "/api/shutdown", data=b'{"force": true}', method="POST",
+                                     headers={"Content-Type": "application/json", "X-App-Token": token})
+        with _LOCAL.open(req, timeout=5) as r:
+            r.read()
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.error("終了を要求できませんでした: %s", e)
+        return False
+
+
+def _wait_lock_free(runtime: Path, name: str, timeout: float) -> bool:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if not (runtime / name).exists():
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def stop_running(paths: AppPaths, app_id: str) -> int:
     """stop.bat から。起動中のサーバーに正常終了を頼む（基盤仕様書 2.8: まずアプリ自身に終了を要求）。"""
     info_file = paths.runtime / "server.json"
@@ -652,18 +693,7 @@ def stop_running(paths: AppPaths, app_id: str) -> int:
     if not health:
         log.info("起動中の画面に接続できません（すでに終了している可能性）: %s", url)
         return 0
-    # 終了要求にはトークンが要る。画面から 1 回取得して使う（同じ PC の同じユーザーだけが読める）
-    try:
-        import re
-        with _LOCAL.open(url, timeout=3) as r:
-            html = r.read().decode("utf-8")
-        token = re.search(r'name="app-token" content="([^"]+)"', html).group(1)  # type: ignore[union-attr]
-        req = urllib.request.Request(url.rstrip("/") + "/api/shutdown", data=b'{"force": true}', method="POST",
-                                     headers={"Content-Type": "application/json", "X-App-Token": token})
-        with _LOCAL.open(req, timeout=5) as r:
-            r.read()
-    except Exception as e:  # noqa: BLE001
-        log.error("終了を要求できませんでした: %s", e)
+    if not _request_shutdown(url):
         return 1
     for _ in range(40):
         time.sleep(0.5)

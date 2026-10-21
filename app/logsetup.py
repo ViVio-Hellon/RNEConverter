@@ -311,8 +311,10 @@ def setup_logging(log_dir: Path, name: str = APP_LOGGER, level: int = logging.IN
     _install_crash_hooks(log_dir)
 
     log = logging.getLogger(name)
-    log.info("=== start pid=%s python=%s exe=%s pc=%s user=%s", os.getpid(), sys.version.split()[0],
-             sys.executable, host_name(), user_name())
+    from .buildinfo import current as _build
+    from . import __version__
+    log.info("=== start pid=%s 版=%s（%s） python=%s exe=%s pc=%s user=%s", os.getpid(), __version__, _build(),
+             sys.version.split()[0], sys.executable, host_name(), user_name())
     log.info("app_root=%s cwd=%s log_dir=%s keep_days=%d debug=%s", Path(__file__).resolve().parent.parent,
              os.getcwd(), cfg["dir"], cfg["keep_days"], cfg["debug"])
     threading.Thread(target=cleanup_old, args=([cfg["dir"], log_dir], cfg["keep_days"]),
