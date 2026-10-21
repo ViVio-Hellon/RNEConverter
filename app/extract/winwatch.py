@@ -53,12 +53,22 @@ def _apis():  # type: ignore[no-untyped-def]
         user32.SendMessageTimeoutW.restype = ctypes.c_size_t
         user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.PostMessageW.restype = wintypes.BOOL
+        user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetWindow.restype = wintypes.HWND
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
         _API.update(user32=user32, k32=k32)
     return _API["user32"], _API["k32"]
 
 
 def list_windows() -> List[Dict[str, object]]:
-    """見えているトップレベルウィンドウの一覧（題名・クラス・PID・exe・最小化）。"""
+    """見えているトップレベルウィンドウの一覧（題名・クラス・PID・exe・最小化）。
+
+    持ち主の画面が最小化されているために隠れている小窓（#32770）も含める（hidden=True）。
+    Windows は画面を最小化すると、その画面が持つ小窓も隠す。SymNavi を最小化に戻しても
+    「処理中」やエラーの小窓を見落とさないようにするため。"""
     if not available():
         return []
     import ctypes
@@ -86,8 +96,14 @@ def list_windows() -> List[Dict[str, object]]:
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def cb(hwnd, _lp):  # type: ignore[no-untyped-def]
         try:
+            hidden = False
             if not user32.IsWindowVisible(hwnd):
-                return True
+                c0 = ctypes.create_unicode_buffer(16)
+                user32.GetClassNameW(hwnd, c0, 16)
+                owner = user32.GetWindow(hwnd, 4) if c0.value == DIALOG_CLASS else None   # GW_OWNER
+                if not owner or not user32.IsIconic(owner):
+                    return True
+                hidden = True
             n = user32.GetWindowTextLengthW(hwnd)
             title = ""
             if n > 0:
@@ -99,7 +115,8 @@ def list_windows() -> List[Dict[str, object]]:
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             out.append({"hwnd": int(hwnd or 0), "title": title, "class": cb_.value, "pid": int(pid.value),
-                        "exe": exe_of(int(pid.value)), "iconic": bool(user32.IsIconic(hwnd))})
+                        "exe": exe_of(int(pid.value)), "iconic": bool(user32.IsIconic(hwnd)), "hidden": hidden,
+                        "minbox": bool(user32.GetWindowLongW(hwnd, -16) & 0x00020000)})   # GWL_STYLE / WS_MINIMIZEBOX
         except Exception:  # noqa: BLE001
             pass
         return True
@@ -246,6 +263,21 @@ def click_button(dialog_hwnd: int, label_prefix: str) -> bool:
         if str(c["class"]).lower() == "button" and str(c["text"]).startswith(label_prefix):
             return bool(user32.PostMessageW(int(c["hwnd"]), 0x00F5, 0, 0))   # BM_CLICK
     return False
+
+
+def minimize_main(pid: int) -> int:
+    """その PID の本体の画面（最小化ボタンのある画面。小窓は除く）が出ていたら、前に出さずに最小化する。
+    最小化した数を返す。SymNavi は RNE を開くたびに画面を元の大きさに戻して前に出すため（MFC の動き）。"""
+    if not available() or not pid:
+        return 0
+    user32, _k = _apis()
+    n = 0
+    for w in list_windows():
+        if (int(w["pid"]) == pid and w.get("class") != DIALOG_CLASS and not w.get("hidden")
+                and not w.get("iconic") and w.get("minbox")):
+            user32.ShowWindow(int(w["hwnd"]), 7)   # SW_SHOWMINNOACTIVE（最小化。ほかの画面から前を奪わない）
+            n += 1
+    return n
 
 
 def post_close(pid: int) -> int:

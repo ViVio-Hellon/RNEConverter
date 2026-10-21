@@ -140,6 +140,7 @@ class Win32Dde:
 
 
 RETRY_ERRORS = (BUSY, NOTPROCESSED)
+RETRY_INTERVAL_SEC = 0.5   # 断られた命令を送り直す間隔
 
 
 def execute_with_retry(api: Any, command: str, timeout_ms: int, retry_sec: float,
@@ -166,7 +167,7 @@ def execute_with_retry(api: Any, command: str, timeout_ms: int, retry_sec: float
             log_line(f"cmd {name} {err_name(err).lower()} tries={tries} waited={waited:.1f} (retry)")
             if on_retry:
                 on_retry(tries, waited, err_name(err))
-            api.pump(1.0)
+            api.pump(RETRY_INTERVAL_SEC)
             continue
         log_line(f"cmd {name} error={err_name(err)} sec={took:.1f} tries={tries} waited={waited:.1f}")
         return ok, res, err

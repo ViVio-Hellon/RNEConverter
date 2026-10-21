@@ -191,6 +191,31 @@ def _short_dir(path: Path) -> Path:
     return path
 
 
+_K32 = None
+
+
+def _file_released(path: Path) -> bool:
+    """ほかのプログラムが書き込みのために開いていなければ True（Windows 以外は常に True）。
+    共有なしで開いてみて、共有違反（32）なら SymNavi がまだ書いている。"""
+    global _K32
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    from ctypes import wintypes
+    if _K32 is None:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                  wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k.CreateFileW.restype = wintypes.HANDLE
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        _K32 = k
+    h = _K32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)   # GENERIC_READ、共有なし、OPEN_EXISTING
+    if h is None or h == ctypes.c_void_p(-1).value:
+        return False
+    _K32.CloseHandle(h)
+    return True
+
+
 class Extractor:
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
@@ -228,6 +253,7 @@ class SymNaviExtractor(Extractor):
         self._use_excel = False   # この実行の途中で Excel 経由に切り替えたら True（以降の RNE も Excel 経由）
         self._sess: Optional[_Session] = None
         self._reuse_broken = False   # 続けて使った SymNavi が命令を受け付けなかったら True（以降は RNE ごとに起動）
+        self._marks: List[Tuple[str, float]] = []
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -298,8 +324,9 @@ class SymNaviExtractor(Extractor):
             tick=lambda s: report(0.02 + 0.03 * min(1.0, s / max(1, limit)),
                                   f"SymNavi の画面が出るのを待っています（{int(s)} 秒 / {limit} 秒）"))
         if found:
-            log.info("SymNavi の画面が出ました（%.1f 秒）。2 秒おいてから命令を送ります", time.time() - t0)
-            time.sleep(2.0)
+            # 起動直後の命令は SymNavi が断る（NOTPROCESSED）が、その時は送り直すので長くは待たない
+            log.info("SymNavi の画面が出ました（%.1f 秒）。0.5 秒おいてから命令を送ります", time.time() - t0)
+            time.sleep(0.5)
         elif proc.poll() is not None:
             log.warning("SymNavi が %.1f 秒で終了しました（rc=%s）。このまま接続を試みます", time.time() - t0, proc.returncode)
         else:
@@ -339,6 +366,7 @@ class SymNaviExtractor(Extractor):
                 report(0.12, "SymNavi に接続しました")
             elif line.startswith("cmd open ok"):
                 report(0.18, f"RNE を開きました: {rne_path.name}")
+                self._keep_minimized(self._sess.proc if self._sess is not None else None)
             elif line.startswith("cmd save"):
                 report(0.22, "SymNavi が問い合わせを実行しています（結果を待っています）")
             elif line.startswith("wait "):
@@ -385,6 +413,22 @@ class SymNaviExtractor(Extractor):
     # 続けて使っている SymNavi に「開く」を送り直す上限。起動直後ではないので長くは待たない
     REUSE_OPEN_WAIT_SEC = 15
 
+    def _mark(self, label: str) -> None:
+        """抽出の内訳（どこに何秒かかったか）を記録する。最後にまとめてログに出す。"""
+        self._marks.append((label, time.time()))
+
+    def _log_marks(self, tag: str) -> None:
+        m = self._marks
+        parts = [f"{label} {t - m[i][1]:.1f} 秒" for i, (label, t) in enumerate(m[1:])]
+        log.info("抽出の内訳 %s: %s / 合計 %.1f 秒", tag, " / ".join(parts), m[-1][1] - m[0][1])
+
+    def _keep_minimized(self, proc: Optional[subprocess.Popen]) -> None:
+        """SymNavi の画面を最小化に戻す。SymNavi（MFC）は 2 本目以降の RNE を開くたびに画面を元の大きさに戻して
+        前に出す（最小化で起動する指定は最初の 1 回しか効かない）。小窓は最小化中も見張りで見える。"""
+        pid = proc.pid if proc is not None else 0
+        if winwatch.available() and pid and winwatch.minimize_main(pid):
+            log.info("SymNavi の画面が前に出たため、最小化に戻しました")
+
     def _dde_direct(self, rne_path: Path, xls: Path, report, dialog: Dict[str, str],
                     proc: Optional[subprocess.Popen], watcher: Optional["winwatch.WindowWatcher"] = None,
                     fmt: str = "BIFF", sess: Optional[_Session] = None) -> None:
@@ -428,6 +472,7 @@ class SymNaviExtractor(Extractor):
                     sess.api = api
                 L(f"connect ok sec={int(time.time() - t0)}")
                 report(0.12, "SymNavi に接続しました")
+                self._mark("接続・ログイン")
 
             # --- RNE を開く ---
             def open_retry(tries: int, waited: float, why: str) -> None:
@@ -447,7 +492,11 @@ class SymNaviExtractor(Extractor):
                     "何が出ているか見てください。ログインに時間がかかるなら、設定 → 参照先 → 詳細 の「起動待ち秒数」を増やしてください。",
                     "SYM-003")
             report(0.18, f"RNE を開きました: {rne_path.name}")
+            self._mark("開く")
+            self._keep_minimized(proc)
             self._wait_busy_window(watcher, limit, report, dead, L)
+            self._keep_minimized(proc)
+            self._mark("問い合わせ（処理中）")
 
             # --- 保存。SymNavi が「保存できませんでした」を出したら、保存先・形式を変えて試す ---
             attempts = self._save_attempts(xls, fmt, rne_path)
@@ -503,15 +552,19 @@ class SymNaviExtractor(Extractor):
                 break
             seen = True
             report(0.2, f"SymNavi が問い合わせを実行しています（{int(time.time() - t0)} 秒）")
-            time.sleep(0.5)
+            time.sleep(0.25)
         if seen:
             L(f"busy window closed sec={time.time() - t0:.1f}")
-        time.sleep(1.0)   # 終わった直後は少し待つ
+        time.sleep(0.3)   # 終わった直後は少し待つ（断られても保存の命令は送り直す）
 
     # 保存の命令 1 回の待ち。長く待つと、SymNavi が小窓を出している間ずっと止まって見える（中断も効かない）
     SAVE_ACK_SEC = 15
     # 保存の命令が断られた後、念のためファイルを待つ秒数
     NOT_ACCEPTED_GRACE_SEC = 3
+    # 保存の確認: ファイルを見る間隔と、大きさが変わらなければ書き終わりとみなす秒数
+    # （保存の命令が受け付けられた＝SymNavi が書き終えて返事をした時は、間隔 1 回分だけ確かめる）
+    FILE_POLL_SEC = 0.25
+    STABLE_SEC = 0.75
 
     def _save_once(self, api, path: Path, fmt: str, limit: int, report, dialog: Dict[str, str], dead, L) -> bool:
         """[Save] を送り、ファイルができて大きさが落ち着いたら True。SymNavi がエラーの小窓を出したら False。"""
@@ -534,19 +587,24 @@ class SymNaviExtractor(Extractor):
         finally:
             stop.set()
             th.join(2)
+        self._mark("保存の指示")
         # 小窓は少し遅れて出ることがあるので、ファイルを待つ間も見る
-        last, stable, last_echo = -1, 0, -5
+        last, since, last_echo, last_sec = -1, 0.0, -5, -1
+        need = self.FILE_POLL_SEC if ok else self.STABLE_SEC
         while True:
             if dialog.get("error"):
                 L(f"save failed by dialog: {dialog['error'][:120]}")
                 return False
             size = path.stat().st_size if path.exists() else -1
-            stable = stable + 1 if size > 0 and size == last else 0
-            last = size
-            if stable >= 2:
-                L(f"output ok via=file sec={int(time.time() - ts)}: {path} ({size} bytes)")
+            now = time.time()
+            if size != last:
+                last, since = size, now
+            # 大きさが落ち着いていて、SymNavi がファイルを閉じている（Windows では書き込み中は開けない）
+            if size > 0 and now - since >= need and _file_released(path):
+                L(f"output ok via=file sec={now - ts:.1f}: {path} ({size} bytes)")
+                self._mark("保存の確認")
                 return True
-            sec = int(time.time() - ts)
+            sec = int(now - ts)
             if not ok and err not in (dde.EXECACKTIMEOUT,) and sec >= self.NOT_ACCEPTED_GRACE_SEC and size < 0:
                 # 命令自体が断られ、ファイルも小窓も無い
                 L(f"save not accepted error={dde.err_name(err)}")
@@ -556,7 +614,9 @@ class SymNaviExtractor(Extractor):
             if sec - last_echo >= 5:
                 L(f"wait sec={sec} limit={limit} file={size}")
                 last_echo = sec
-            report(0.22 + 0.30 * min(1.0, sec / max(1, limit)), self.wait_text(sec, limit, dialog))
+            if sec != last_sec:
+                report(0.22 + 0.30 * min(1.0, sec / max(1, limit)), self.wait_text(sec, limit, dialog))
+                last_sec = sec
             if sec > limit or dead():
                 L(f"output missing after {sec}s: {path}")
                 if dead():
@@ -565,7 +625,7 @@ class SymNaviExtractor(Extractor):
                     f"SymNavi の結果が {limit} 秒たっても届きませんでした。保存先ファイルができていません。"
                     "SymNavi の画面（タスクバー）に確認やエラーが出ていないか見てください。"
                     "時間のかかる RNE なら、設定 → 参照先 → 詳細 の「保存完了待ち秒数」を増やしてください。", "SYM-004")
-            api.pump(1.0)
+            api.pump(self.FILE_POLL_SEC)
 
     def _xls_by_ace(self, out: Path, tsv: Path, report) -> None:
         """予備: ACE（cscript + xls_to_tsv.vbs）で xls を読む。"""
@@ -659,6 +719,7 @@ class SymNaviExtractor(Extractor):
             self.close_session()
             raise
         sess.ready = True
+        self._mark("起動・画面待ち")
         return sess
 
     def close_session(self) -> None:
@@ -694,6 +755,7 @@ class SymNaviExtractor(Extractor):
         # TSV も同じフォルダに置く（Excel 経由のとき cscript が書く。cscript からも %LOCALAPPDATA% の中は見えないことがある）
         tsv = save_dir / f"{tag}_{stamp}.tsv"
         reuse = self.cfg.reuse_session and not self._reuse_broken
+        self._marks = [("開始", time.time())]
         for attempt in (1, 2):
             sess = self._session(report)
             reused = sess.uses > 0
@@ -771,6 +833,8 @@ class SymNaviExtractor(Extractor):
                     self._dde_via_excel(rne_path, out, report, dialog, excel)
                 if self.saved:
                     out, fmt = self.saved
+            if use_excel:
+                self._mark("SymNavi（Excel 経由）")
             if not out.exists() or out.stat().st_size == 0:
                 raise ExtractError(f"SymNavi の保存結果がありません: {out}", "SYM-004")
             log.info("SymNavi の保存結果: %s (%d bytes, 形式 %s)", out, out.stat().st_size, fmt)
@@ -780,7 +844,13 @@ class SymNaviExtractor(Extractor):
             if xls_reader.is_xls(out):
                 report(0.7, f"SymNavi の結果（Excel 97-2003）を読み込んでいます ({size:,} bytes)")
                 try:
-                    n_rows, n_cols, sheet = xls_reader.xls_to_tsv(out, tsv, self.cfg.sheet_name)
+                    try:
+                        n_rows, n_cols, sheet = xls_reader.xls_to_tsv(out, tsv, self.cfg.sheet_name)
+                    except xls_reader.XlsFormatError as first:
+                        # 書き終わりの直前に読んだ可能性。1 秒おいて 1 度だけ読み直す
+                        log.warning("xls を読めませんでした。1 秒おいて読み直します: %s", first)
+                        time.sleep(1.0)
+                        n_rows, n_cols, sheet = xls_reader.xls_to_tsv(out, tsv, self.cfg.sheet_name)
                     log.info("xls（シート %s）から TSV へ: %d 行 × %d 列（Python で読込。ACE は使わない）", sheet, n_rows, n_cols)
                     if sheet != self.cfg.sheet_name:
                         log.warning("シート「%s」が無いため、シート「%s」を読みました", self.cfg.sheet_name, sheet)
@@ -793,6 +863,8 @@ class SymNaviExtractor(Extractor):
                 report(0.7, f"SymNavi の結果（テキスト）を読み込んでいます ({size:,} bytes)")
                 n_rows, n_cols = text_to_tsv(out, tsv, "CSV" if fmt == "CSV" else "TXT")
                 log.info("テキストから TSV へ: %d 行 × %d 列", n_rows, n_cols)
+            self._mark("読込（TSV へ）")
+            self._log_marks(tag)
             report(1.0, "抽出完了")
             if not tsv.exists():
                 raise ExtractError(f"TSV が作られませんでした: {tsv}", "XLS-001" if fmt == "BIFF" else "TSV-001")

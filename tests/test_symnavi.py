@@ -329,6 +329,36 @@ class SessionTest(SymNaviExtractTest):
         self.assertTrue(any("3 本を 1 回の起動で処理" in l for l in cm.output))
         self.assertTrue(any("connect reuse n=2" in l for l in cm.output))
         self.assertTrue(any("connect reuse n=3" in l for l in cm.output))
+        first = next(l for l in cm.output if "抽出の内訳 SIKAHIKI:" in l)
+        later = next(l for l in cm.output if "抽出の内訳 SIKALOT:" in l)
+        self.assertIn("起動・画面待ち", first)
+        self.assertIn("接続・ログイン", first)
+        self.assertNotIn("起動・画面待ち", later)           # 2 本目は起動しない
+        for part in ("開く", "問い合わせ（処理中）", "保存の指示", "保存の確認", "読込（TSV へ）", "合計"):
+            self.assertIn(part, later)
+
+    def test_window_is_minimized_again_after_open(self):
+        # SymNavi は 2 本目以降の RNE を開くと画面を元に戻して前に出す → 開いた後に最小化に戻す
+        minimized = []
+
+        class P:
+            pid = 4321
+
+            @staticmethod
+            def poll():
+                return None
+
+        fake = FakeDde(DirectDdeTest.writer)
+        ex, _ = self.make([fake])
+        with mock.patch.object(SymNaviExtractor, "_start", lambda s: P()), \
+             mock.patch.object(symnavi.winwatch, "available", lambda: True), \
+             mock.patch.object(symnavi.winwatch, "minimize_main", lambda pid: minimized.append(pid) or 1), \
+             mock.patch.object(symnavi.winwatch.WindowWatcher, "poll", lambda self: []), \
+             mock.patch.object(symnavi.winwatch.WindowWatcher, "start", lambda self: self), \
+             mock.patch.object(symnavi.winwatch.WindowWatcher, "wait_symnavi", lambda self, *a, **k: True):
+            self.run3(ex)
+            ex.close_session()
+        self.assertEqual(minimized, [4321] * 6)            # 1 本につき「開いた直後」と「処理中の後」の 2 回
         ex.close_session()                               # 2 回呼んでもよい
         self.assertEqual(len(self.stops), 1)
 
