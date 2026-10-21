@@ -103,7 +103,11 @@ def _write_pointer(dest_dir: Path, name: str, filename: str) -> None:
 def resolve_current(dest_dir: Path, name: str) -> Path:
     """読む側向け: ポインタがあればそれを、無ければ <name>.sqlite3 を返す。"""
     pointer = Path(dest_dir) / f"{name}.current.json"
-    if pointer.exists():
+    try:
+        has_pointer = pointer.exists()
+    except OSError:   # 共有フォルダに届かない（WinError 59 など）
+        has_pointer = False
+    if has_pointer:
         try:
             data = json.loads(pointer.read_text(encoding="utf-8"))
             p = Path(dest_dir) / data["file"]

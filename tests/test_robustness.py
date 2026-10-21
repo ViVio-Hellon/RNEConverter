@@ -100,3 +100,24 @@ class BootStateTest(unittest.TestCase):
             data = _json.loads(js[js.index("(") + 1: js.rindex(")")])
             self.assertEqual((data["stage"], data["pct"]), ("起動しました", 100))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
+
+class BootStateInPlaceTest(unittest.TestCase):
+    """Microsoft Store 版 Python 対策: Start.vbs が作った boot_state.js を、新しく作らずにその場で書き換える。"""
+
+    def test_rewrites_existing_file_in_place(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from app import bootstate
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / bootstate.STATE_FILE
+            target.write_text("/* waiting for Python */" + " " * 500, encoding="utf-8")
+            ino = os.stat(target).st_ino
+            bootstate.write("設定を確認しています", 45, directory=Path(d))
+            self.assertEqual(os.stat(target).st_ino, ino)                    # 同じファイルのまま
+            text = target.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("window.__rneBootState"))
+            self.assertNotIn("waiting for Python", text)                    # 古い中身が後ろに残らない
+            self.assertIn('"pct": 45', text)
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), [bootstate.STATE_FILE])   # 一時ファイルを作らない

@@ -592,7 +592,8 @@ class SymNaviExtractor(Extractor):
         save_dir = Path(self.cfg.save_dir) if self.cfg.save_dir else work_dir
         save_dir.mkdir(parents=True, exist_ok=True)
         out = save_dir / f"{tag[:8]}{ext}"
-        tsv = work_dir / f"{tag}_{stamp}.tsv"
+        # TSV も同じフォルダに置く（Excel 経由のとき cscript が書く。cscript からも %LOCALAPPDATA% の中は見えないことがある）
+        tsv = save_dir / f"{tag}_{stamp}.tsv"
         try:
             out.unlink()
         except OSError:

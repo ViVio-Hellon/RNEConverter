@@ -22,7 +22,11 @@ rt = base & "\runtime"
 On Error Resume Next
 If Not fso.FolderExists(base) Then fso.CreateFolder base
 If Not fso.FolderExists(rt) Then fso.CreateFolder rt
-If fso.FileExists(rt & "\boot_state.js") Then fso.DeleteFile rt & "\boot_state.js", True
+' Create (do not delete) boot_state.js here, outside Python. Microsoft Store Python redirects files it newly
+' creates under %LOCALAPPDATA% to a private folder the browser cannot see; rewriting an existing file is not redirected.
+Set f = fso.CreateTextFile(rt & "\boot_state.js", True, False)
+f.WriteLine "/* waiting for Python */"
+f.Close
 loading = rt & "\loading.html"
 fso.CopyFile root & "\app\web\static\loading.html", loading, True
 If Err.Number = 0 Then sh.Run Chr(34) & loading & Chr(34), 1, False

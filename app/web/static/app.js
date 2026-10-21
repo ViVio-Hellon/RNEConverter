@@ -392,6 +392,7 @@
       b.append(el("span", "dm", it.exists ? `${it.rows != null ? Number(it.rows).toLocaleString() + " 行" : ""}　${it.generated_at ? "作成 " + it.generated_at.replace("T", " ") : ""}` : "まだ作られていません"));
       if (it.exists && it.where !== "配布先") b.append(el("span", "dm", "（" + it.where + "）"));
       if (it.error) b.append(el("span", "dm", it.error));
+      if (it.note) b.append(el("span", "dm", it.note));
       b.addEventListener("click", () => { ds.name = it.name; ds.q = ""; $("data-q").value = ""; ds.sort = ""; ds.dir = "asc"; ds.offset = 0; loadDataList(); loadRows(); });
       li.appendChild(b); ul.appendChild(li);
     });

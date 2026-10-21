@@ -278,6 +278,33 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(ex[0]["action"], "close_hidden_excel")
         self.assertIn("2 個", ex[0]["message"])
 
+    def test_boot_probe_for_waiting_screen(self):
+        # 待機画面が <script> で読む。トークン無しで読めるが、トークンそのものは返さない
+        req = urllib.request.Request(self.url + "/boot.js")
+        body = urllib.request.urlopen(req, timeout=5).read().decode("utf-8")
+        self.assertIn("window.__rneBootProbe", body)
+        self.assertIn(self.url.rstrip("/") + "/", body)
+        self.assertNotIn(self.tab1.token, body)
+        port = self.url.rsplit(":", 1)[1].strip("/")
+        code, _ = self.tab1.call("/boot.js", token=False, host=f"evil.example:{port}")
+        self.assertEqual(code, 403)
+
+    def test_data_list_survives_network_error(self):
+        # 実機: 配布先に届かず WinError 59（OSError）→ 500 になっていた
+        from pathlib import Path as _P
+        real = _P.is_file
+
+        def flaky(self_):
+            if str(self_).startswith(str(self_test.share)):
+                raise OSError(59, "予期しないネットワーク エラーが発生しました。")
+            return real(self_)
+
+        self_test = self
+        with mock.patch.object(_P, "is_file", flaky):
+            code, body = self.tab1.call("/api/data/list")
+        self.assertEqual(code, 200, body)
+        self.assertTrue(all(not i["exists"] or i["where"] != "配布先" for i in body["items"]))
+
     def test_log_since(self):
         _, s = self.tab1.call("/api/status?since=0")
         seq = s["log_seq"]

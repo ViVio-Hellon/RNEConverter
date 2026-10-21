@@ -59,6 +59,21 @@ def _within(fn, timeout: float = NET_TIMEOUT_SEC):
     return box.get("v")
 
 
+def is_file_safe(p: Path) -> bool:
+    """共有フォルダに届かない時、pathlib は False ではなく OSError（WinError 59 など）を出すことがある。"""
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
+def is_dir_safe(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
 def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     if s is None:
@@ -71,7 +86,7 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
         _add(out, "error", "出力先", "配布先フォルダが未設定です（設定 → 出力先）")
     else:
         try:
-            exists = _within(save_dir.is_dir)
+            exists = _within(lambda: is_dir_safe(save_dir))
             err = _within(lambda: _writable(save_dir)) if exists else None
         except _TimedOut:
             _add(out, "warn", "出力先", f"配布先フォルダの応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {save_dir}（ネットワークが遅いか、届きません）")
@@ -88,13 +103,13 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
     if mode == "symnavi":
         if sys.platform != "win32":
             _add(out, "error", "抽出方式", "SymNavi からの抽出は Windows でのみ動きます（検証には抽出方式 tsv_dir）")
-        if not Path(s.symnavi.exe).is_file():
+        if not is_file_safe(Path(s.symnavi.exe)):
             _add(out, "error", "SymNavi", f"SymNavi.exe が見つかりません: {s.symnavi.exe}（設定 → 参照先）")
         else:
             _add(out, "ok", "SymNavi", s.symnavi.exe)
         if sys.platform == "win32":
             cs = s.cscript.path or "cscript.exe"
-            if os.path.isabs(cs) and not Path(cs).is_file():
+            if os.path.isabs(cs) and not is_file_safe(Path(cs)):
                 _add(out, "error", "cscript", f"cscript.exe が見つかりません: {cs}")
         if not s.credentials.get("id") or not s.credentials.get("pass"):
             _add(out, "error", "認証", "SymNavi のログイン ID / パスワードが未登録です（設定 → 認証）")
@@ -107,7 +122,7 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
     if not enabled:
         _add(out, "error", "RNE 一覧", "有効な RNE がありません（設定 → RNE 一覧）")
     try:
-        rne_dir_ok = bool(_within(rne_dir.is_dir))
+        rne_dir_ok = bool(_within(lambda: is_dir_safe(rne_dir)))
     except _TimedOut:
         rne_dir_ok = False
         _add(out, "warn", "RNE フォルダ", f"RNE フォルダの応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {rne_dir}")
@@ -120,7 +135,7 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
         if mode == "tsv_dir":
             tsv_dir = Path(s.extract.tsv_dir)
             cands = [tsv_dir / f"{r.output}.tsv", tsv_dir / f"{Path(r.rne).stem}.tsv"]
-            hit = next((c for c in cands if c.is_file()), None)
+            hit = next((c for c in cands if is_file_safe(c)), None)
             if hit:
                 found += 1
                 _add(out, "ok", r.output, f"TSV: {hit}")
@@ -128,7 +143,7 @@ def run_checks(s: Optional[Settings], config_error: Optional[ConfigError] = None
                 _add(out, "warn", r.output, f"TSV が見つかりません: {cands[0]}")
             continue
         try:
-            hit = bool(_within(p.is_file))
+            hit = bool(_within(lambda: is_file_safe(p)))
         except _TimedOut:
             _add(out, "warn", r.output, f"RNE の応答が {NET_TIMEOUT_SEC:.0f} 秒ありません: {p}")
             continue

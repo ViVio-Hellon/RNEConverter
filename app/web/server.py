@@ -201,6 +201,7 @@ class WebApp:
         配布先に届かなければ、この PC の控え（%LOCALAPPDATA%\\…\\backup）を出す。
         """
         from ..store.publisher import resolve_current
+        from .checks import _TimedOut, _within, is_file_safe
         raw = config_store.load_raw_settings(self.app_root)
         from ..config import expand_path
         save_dir = expand_path((raw.get("output") or {}).get("save_dir", ""), self.app_root, self.paths.base)
@@ -211,12 +212,23 @@ class WebApp:
                 continue
             cands = []
             if save_dir:
-                cands.append((resolve_current(Path(save_dir), name), "配布先"))
+                try:   # 共有フォルダが届かないと、ここでも止まる・OSError になることがある
+                    cur = _within(lambda n=name: resolve_current(Path(save_dir), n), 3.0)
+                except (_TimedOut, OSError):
+                    cur = Path(save_dir) / f"{name}.sqlite3"
+                cands.append((cur, "配布先"))
             cands.append((self.paths.backup / f"{name}.sqlite3", "この PC の控え"))
-            hit = next(((p, w) for p, w in cands if p.is_file()), None)
+            hit, note = None, ""
+            for cand, where in cands:
+                try:
+                    if _within(lambda c=cand: is_file_safe(c), 3.0):
+                        hit = (cand, where)
+                        break
+                except _TimedOut:
+                    note = f"{where}（{cand.parent}）の応答がありません"
             out[name] = {"name": name, "enabled": bool(r.get("enabled", True)),
                          "path": str(hit[0]) if hit else str(cands[0][0]),
-                         "where": hit[1] if hit else "", "exists": bool(hit)}
+                         "where": hit[1] if hit else "", "exists": bool(hit), "note": note}
         return out
 
     def data_list(self) -> Dict[str, Any]:
@@ -348,6 +360,14 @@ def make_handler(app: WebApp):
         # ----- GET -----
         def do_GET(self) -> None:  # noqa: N802
             u = urlparse(self.path)
+            if u.path == "/boot.js":
+                # 待機画面（file:// のページ）が <script> で読む。起動していることと画面の URL だけを返す（トークンは返さない）
+                if not self._host_ok():
+                    return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
+                info = {"rne": True, "app_id": app.app_id, "url": f"http://127.0.0.1:{app.port}/",
+                        "instance": app.instance, "version": __version__}
+                body = ("window.__rneBootProbe && window.__rneBootProbe(" + json.dumps(info, ensure_ascii=False) + ");\n")
+                return self._send(200, body.encode("utf-8"), "text/javascript; charset=utf-8")
             if u.path == "/api/health":
                 if not self._host_ok():
                     return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
