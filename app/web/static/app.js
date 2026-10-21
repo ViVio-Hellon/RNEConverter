@@ -73,7 +73,7 @@
     document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
     try { localStorage.setItem("rne-tab", name); } catch (_) { /* 使えなくてもよい */ }
     if (name === "run") { loadChecks(); loadReq(); }
-    if (name === "settings") loadReq();
+    if (name === "settings") { loadReq(); document.querySelectorAll(".rne-input").forEach(fitHeight); }
     if (name === "data") loadDataList();
     if (name === "history") loadRuns();
   }
@@ -122,7 +122,11 @@
     const tr = el("tr");
     const c1 = el("td", "c-en"); const en = el("input"); en.type = "checkbox"; en.checked = r.enabled !== false; en.dataset.f = "enabled"; en.setAttribute("aria-label", "有効"); c1.appendChild(en);
     const c2 = el("td"); const cell = el("div", "rne-cell"); const wrap = el("div", "rne-file");
-    const rne = el("input"); rne.type = "text"; rne.value = r.rne || ""; rne.dataset.f = "rne"; rne.placeholder = "例: SIKAHIKINOW.RNE または C:\\…\\SIKAHIKINOW.RNE"; rne.spellcheck = false;
+    // 長いパスも全部見えるように、折り返して高さが伸びる入力欄にする（改行は入れさせない）
+    const rne = el("textarea", "rne-input"); rne.rows = 1; rne.value = r.rne || ""; rne.dataset.f = "rne";
+    rne.placeholder = "例: SIKAHIKINOW.RNE または C:\\…\\SIKAHIKINOW.RNE"; rne.spellcheck = false; rne.wrap = "soft";
+    rne.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+    rne.addEventListener("input", () => { if (/[\r\n]/.test(rne.value)) rne.value = rne.value.replace(/[\r\n]+/g, ""); fitHeight(rne); });
     const pick = el("button", "btn btn-small", "選ぶ…"); pick.type = "button";
     const status = el("div", "rne-status"); status.dataset.f = "status";
     pick.addEventListener("click", () => {
@@ -132,7 +136,7 @@
       openPicker({ kind: "file", ext: ".rne", start, onChoose: (p) => {
         const dir = currentRneDir().replace(/[\\/]+$/, "");
         const inside = p.toLowerCase().startsWith(dir.toLowerCase() + "\\") || p.toLowerCase().startsWith(dir.toLowerCase() + "/");
-        rne.value = inside && !p.slice(dir.length + 1).match(/[\\/]/) ? p.slice(dir.length + 1) : p;
+        rne.value = inside && !p.slice(dir.length + 1).match(/[\\/]/) ? p.slice(dir.length + 1) : p; fitHeight(rne);
         if (!out.value) out.value = rne.value.replace(/^.*[\\/]/, "").replace(/\.rne$/i, "").replace(/NOW$/i, "");
         markDirty(); checkRneFiles();
       } });
@@ -145,8 +149,14 @@
     del.addEventListener("click", () => { tr.remove(); markDirty(); }); c5.appendChild(del);
     tr._overrides = r.type_overrides || {};
     tr.append(c1, c2, c3, c4, c5);
+    requestAnimationFrame(() => fitHeight(rne));
     return tr;
   }
+  function fitHeight(ta) {
+    if (!ta.offsetParent) return;   // 隠れているタブでは測れない（設定タブを開いた時に測り直す）
+    ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px";
+  }
+  window.addEventListener("resize", () => document.querySelectorAll(".rne-input").forEach(fitHeight));
   function currentRneDir() { return (st.form && st.form.resolved.rne_dir) || $("f-rne_dir").value; }
 
   // 各行の RNE ファイルが実際にあるか（保存前の入力で確かめる）

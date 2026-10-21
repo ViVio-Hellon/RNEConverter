@@ -231,3 +231,11 @@ input.pass-registered::placeholder{color:var(--ok);opacity:1;letter-spacing:.05e
 .req-io{min-width:560px}
 .req-io td:first-child{white-space:nowrap}
 .req-table td.hint{white-space:nowrap}
+
+/* ---- RNE 一覧: パスを全部見せる ---- */
+.rne-table{table-layout:fixed}
+.rne-table col.w-en{width:44px} .rne-table col.w-out{width:120px} .rne-table col.w-key{width:170px} .rne-table col.w-del{width:64px}
+.rne-input{width:100%;min-width:0;resize:none;overflow:hidden;padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--ink);font-family:Consolas,"BIZ UDGothic",monospace;font-size:12px;line-height:1.5;word-break:break-all;overflow-wrap:anywhere;display:block}
+.rne-input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.rne-file{align-items:flex-start}
+.rne-file .rne-input{flex:1}
