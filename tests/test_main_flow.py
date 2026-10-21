@@ -87,6 +87,21 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.share.iterdir()), ["SAMPLE.csv"])
         self.assertFalse((self.paths.backup / "SAMPLE.sqlite3").exists())
 
+    def test_symnavi_is_closed_once_after_all_extractions(self):
+        from unittest import mock
+        from app.extract.symnavi import TsvDirExtractor
+        order = []
+        real = TsvDirExtractor.extract
+
+        def ext(self_, *a, **k):
+            order.append("extract")
+            return real(self_, *a, **k)
+
+        with mock.patch.object(TsvDirExtractor, "extract", ext), \
+             mock.patch.object(TsvDirExtractor, "close_session", lambda self_: order.append("close")):
+            run_job(self.settings, self.paths, ConsoleReporter())
+        self.assertEqual(order, ["extract", "extract", "close"])   # 2 本取り出してから、閉じるのは最後に 1 回
+
     def test_nothing_chosen_is_a_setting_error(self):
         from app.config import validate
         self.settings.output.write_sqlite = False

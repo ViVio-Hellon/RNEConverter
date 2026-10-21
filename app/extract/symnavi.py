@@ -196,6 +196,27 @@ class Extractor:
                 progress: Optional[ProgressFn] = None) -> Path:
         raise NotImplementedError
 
+    def close_session(self) -> None:
+        """続けて使っている相手（SymNavi）があれば閉じる。実行の最後に必ず呼ぶ。"""
+
+
+class _Session:
+    """1 回の実行の間、続けて使う SymNavi（プロセス・小窓の見張り・DDE の会話）。"""
+
+    def __init__(self) -> None:
+        self.proc: Optional[subprocess.Popen] = None
+        self.watcher: Optional["winwatch.WindowWatcher"] = None
+        self.api = None                      # 直接（DDEML）の会話。Excel 経由では使わない
+        self.uses = 0                        # この SymNavi で処理した RNE の数
+        self.started = time.time()
+        self.dialog: Dict[str, str] = {"text": "", "error": ""}   # 今の RNE の小窓の記録
+        self.report: ProgressFn = lambda frac, text: None
+        self.ready = False                   # 起動して画面待ちまで済んだら True
+
+    def alive(self) -> bool:
+        # proc が None なのは試験（起動を差し替え）の時
+        return self.ready and (self.proc is None or self.proc.poll() is None)
+
 
 class SymNaviExtractor(Extractor):
     def __init__(self, cfg: SymNaviConfig, credentials: Dict[str, str], runner: VbsRunner) -> None:
@@ -205,6 +226,8 @@ class SymNaviExtractor(Extractor):
         self.dde_factory = None   # 試験用: DDE の代わりを差し込む
         self.saved: Optional[Tuple[Path, str]] = None   # 実際に保存できた場所と形式
         self._use_excel = False   # この実行の途中で Excel 経由に切り替えたら True（以降の RNE も Excel 経由）
+        self._sess: Optional[_Session] = None
+        self._reuse_broken = False   # 続けて使った SymNavi が命令を受け付けなかったら True（以降は RNE ごとに起動）
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -359,24 +382,33 @@ class SymNaviExtractor(Extractor):
             text += "。" + dialog["text"]
         return text
 
+    # 続けて使っている SymNavi に「開く」を送り直す上限。起動直後ではないので長くは待たない
+    REUSE_OPEN_WAIT_SEC = 15
+
     def _dde_direct(self, rne_path: Path, xls: Path, report, dialog: Dict[str, str],
                     proc: Optional[subprocess.Popen], watcher: Optional["winwatch.WindowWatcher"] = None,
-                    fmt: str = "BIFF") -> None:
-        """Windows の DDE（DDEML）を直接使う。Excel は使わない。命令ごとに処理されたかが分かる。"""
+                    fmt: str = "BIFF", sess: Optional[_Session] = None) -> None:
+        """Windows の DDE（DDEML）を直接使う。Excel は使わない。命令ごとに処理されたかが分かる。
+
+        sess を渡すと、DDE の会話をその SymNavi と続けて使う（2 本目からは接続を省き、終わっても会話は切らない）。"""
         def L(line: str) -> None:
             log.info("  [dde] %s", line)
 
         dead = lambda: proc is not None and proc.poll() is not None  # noqa: E731
-        try:
-            api = (self.dde_factory or dde.Win32Dde)()
-        except dde.DdeError as e:
-            raise ExtractError(str(e), "ENV-002") from e
+        api = sess.api if sess is not None else None
+        reused = api is not None
+        if api is None:
+            try:
+                api = (self.dde_factory or dde.Win32Dde)()
+            except dde.DdeError as e:
+                raise ExtractError(str(e), "ENV-002") from e
         limit = int(self.cfg.dde_timeout_sec)
-        connected = False
+        open_wait = min(self.cfg.startup_wait_sec, self.REUSE_OPEN_WAIT_SEC) if reused else self.cfg.startup_wait_sec
+        connected = reused
         try:
-            # --- 接続（SymNavi の起動・ログインを待つ） ---
+            # --- 接続（SymNavi の起動・ログインを待つ）。続けて使う時は済んでいる ---
             t0 = time.time()
-            while not api.connect(self.cfg.dde_app, self.cfg.dde_topic):
+            while not connected and not api.connect(self.cfg.dde_app, self.cfg.dde_topic):
                 sec = time.time() - t0
                 if sec > self.cfg.startup_wait_sec or dead():
                     L(f"connect failed sec={int(sec)} error={dde.err_name(api.last_error())}"
@@ -387,9 +419,15 @@ class SymNaviExtractor(Extractor):
                 L(f"connect wait sec={int(sec)} error={dde.err_name(api.last_error())}")
                 report(0.05, f"SymNavi のログインを待っています（{int(sec)} 秒）")
                 api.pump(1.0)
-            connected = True
-            L(f"connect ok sec={int(time.time() - t0)}")
-            report(0.12, "SymNavi に接続しました")
+            if reused:
+                L(f"connect reuse n={sess.uses}")   # n = この SymNavi で何本目か
+                report(0.12, "起動済みの SymNavi に続けて頼みます")
+            else:
+                connected = True
+                if sess is not None:
+                    sess.api = api
+                L(f"connect ok sec={int(time.time() - t0)}")
+                report(0.12, "SymNavi に接続しました")
 
             # --- RNE を開く ---
             def open_retry(tries: int, waited: float, why: str) -> None:
@@ -398,13 +436,13 @@ class SymNaviExtractor(Extractor):
                     watcher.dismiss_start_screen()
                 report(0.12 + 0.05 * min(1.0, waited / max(1, self.cfg.startup_wait_sec)),
                        f"SymNavi の準備ができるのを待っています（開く命令を送り直し中 {int(waited)} 秒 / "
-                       f"{self.cfg.startup_wait_sec} 秒）" + (f"。{dialog['text']}" if dialog.get("text") else ""))
+                       f"{open_wait} 秒）" + (f"。{dialog['text']}" if dialog.get("text") else ""))
 
-            ok, _res, err = dde.execute_with_retry(api, f'[Open("{rne_path}")]', 60_000, self.cfg.startup_wait_sec,
+            ok, _res, err = dde.execute_with_retry(api, f'[Open("{rne_path}")]', 60_000, open_wait,
                                                    L, "open", dead, on_retry=open_retry)
             if not ok:
                 raise ExtractError(
-                    f"SymNavi が RNE を開く命令を {self.cfg.startup_wait_sec} 秒送り直しても処理しませんでした"
+                    f"SymNavi が RNE を開く命令を {open_wait} 秒送り直しても処理しませんでした"
                     f"（{dde.err_name(err)}）: {rne_path}。SymNavi の画面（タスクバーの「Navigator クライアント」）に"
                     "何が出ているか見てください。ログインに時間がかかるなら、設定 → 参照先 → 詳細 の「起動待ち秒数」を増やしてください。",
                     "SYM-003")
@@ -433,16 +471,18 @@ class SymNaviExtractor(Extractor):
                     "%LOCALAPPDATA% の中は、Microsoft Store 版の Python では SymNavi から見えません。")
             raise ExtractError(f"SymNavi が結果を保存できませんでした。{hint} 試した保存先: " + " / ".join(failures), "SYM-006")
         finally:
+            # [Close()] は開いた RNE（文書）を閉じる命令。SymNavi 本体は閉じない（旧 VBA も別に閉じていた）
             try:
                 if connected:
                     ok, _res, err = api.execute("[Close()]", 10_000)
                     L(f"cmd close {'ok' if ok else 'error=' + dde.err_name(err)}")
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                api.close()
-            except Exception:  # noqa: BLE001
-                pass
+            if sess is None or sess.api is not api:   # 続けて使う会話でなければ（接続できなかった時も）ここで切る
+                try:
+                    api.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _save_attempts(self, first: Path, fmt: str, rne_path: Path) -> List[Tuple[Path, str]]:
         """直接の方式で試す保存先と形式（1 回だけ。失敗したら Excel 経由＝旧 VBA と同じ方式に切り替える）。
@@ -588,50 +628,125 @@ class SymNaviExtractor(Extractor):
         dialog["text"] = text
         report(None, text)
 
+    # ---------- 続けて使う SymNavi ----------
+    # この失敗の後は、同じ SymNavi を次の RNE にも使ってよい（SymNavi 自体は応答している）
+    KEEP_SESSION_CODES = ("RNE-001", "SYM-006", "XLS-001", "TSV-001")
+
+    def _session(self, report: ProgressFn) -> _Session:
+        """起動済みの SymNavi があればそれを、無ければ起動して返す。"""
+        sess = self._sess
+        if sess is not None and sess.alive():
+            log.info("起動済みの SymNavi を続けて使います（%d 本目。起動・ログインを省略）", sess.uses + 1)
+            report(0.1, "起動済みの SymNavi を続けて使います（起動・ログインを省略）")
+            return sess
+        if sess is not None:
+            log.warning("続けて使う予定の SymNavi が終了していました（rc=%s）。起動し直します",
+                        sess.proc.returncode if sess.proc is not None else "?")
+            self.close_session()
+        sess = _Session()
+        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=lambda w: self._on_dialog(w, watcher, sess.dialog, sess.report),
+                                         mask=[self.cred.get("id", ""), self.cred.get("pass", "")])
+        sess.watcher = watcher
+        self._sess = sess
+        report(0.02, "SymNavi を起動しています")
+        if winwatch.available():
+            watcher.poll()   # 起動前の Excel の画面も記録しておく（残った Excel・開いているブック）
+        try:
+            sess.proc = self._start()
+            self._wait_window(sess.proc, watcher, report)
+            watcher.start()
+        except BaseException:
+            self.close_session()
+            raise
+        sess.ready = True
+        return sess
+
+    def close_session(self) -> None:
+        """続けて使っていた SymNavi を閉じる（DDE の会話を切り、SymNavi を普通に閉じる）。何度呼んでもよい。"""
+        sess, self._sess = self._sess, None
+        if sess is None:
+            return
+        if sess.api is not None:
+            try:
+                sess.api.close()
+            except Exception:  # noqa: BLE001
+                pass
+            sess.api = None
+        if sess.watcher is not None:
+            sess.watcher.stop()
+        self._stop(sess.proc)
+        if sess.uses > 1:
+            log.info("SymNavi を閉じました（%d 本を 1 回の起動で処理、%.0f 秒）", sess.uses, time.time() - sess.started)
+
     def extract(self, rne_path: Path, tag: str, work_dir: Path,
                 progress: Optional[ProgressFn] = None) -> Path:
         if not rne_path.exists():
             raise ExtractError(f"RNE ファイルがありません: {rne_path}", "RNE-001")
         report = progress or (lambda frac, text: None)
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}_{os.getpid()}"
-        # 保存形式。Excel 経由は旧 VBA と同じ BIFF。直接は既定でタブ区切りテキスト（xls も ACE も要らない）
-        use_excel = self.cfg.dde_client == "excel" or self._use_excel
-        fmt = "BIFF" if use_excel else (self.cfg.save_format or "TXT").upper()
-        ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}.get(fmt, ".txt")
         work_dir.mkdir(parents=True, exist_ok=True)
-        # SymNavi に保存させるフォルダは %LOCALAPPDATA% の外（既定はツールのフォルダの work）。
+        # SymNavi に保存させるフォルダは %LOCALAPPDATA% の外（既定は <データの場所>\work）。
         # Microsoft Store 版の Python では、Python が AppData に作ったフォルダは Python 専用の場所に振り替えられ、
         # SymNavi からは見えないため「集計値を…に保存できませんでした」になる（実機で確認）。旧 VBA もブックの隣に保存していた
         # 展開されていない書き方（{DATA} など。設定を通さずに作った時）のままなら作業フォルダを使う
         save_dir = Path(self.cfg.save_dir) if self.cfg.save_dir and "{" not in self.cfg.save_dir else work_dir
         save_dir.mkdir(parents=True, exist_ok=True)
-        out = save_dir / f"{tag[:8]}{ext}"
         # TSV も同じフォルダに置く（Excel 経由のとき cscript が書く。cscript からも %LOCALAPPDATA% の中は見えないことがある）
         tsv = save_dir / f"{tag}_{stamp}.tsv"
+        reuse = self.cfg.reuse_session and not self._reuse_broken
+        for attempt in (1, 2):
+            sess = self._session(report)
+            reused = sess.uses > 0
+            sess.uses += 1
+            keep = False
+            try:
+                result = self._extract_once(sess, rne_path, tag, save_dir, tsv, report)
+                keep = True
+                return result
+            except ExtractError as e:
+                keep = e.code in self.KEEP_SESSION_CODES and sess.alive()
+                if reused and attempt == 1 and e.code in ("SYM-002", "SYM-003") and sess.alive():
+                    # 続けて使った SymNavi が命令を受け付けない（前の RNE の小窓が残っている等）。
+                    # 起動し直してこの RNE をやり直す。この実行の残りは RNE ごとに起動する
+                    log.warning("続けて使った SymNavi が命令を受け付けませんでした。SymNavi を起動し直してやり直します"
+                                "（この実行の残りの RNE は 1 本ごとに起動します）: %s", e)
+                    report(0.02, "SymNavi が応答しないため、起動し直してやり直しています")
+                    self._reuse_broken = True
+                    reuse = False
+                    keep = False
+                    self.close_session()
+                    continue
+                raise
+            finally:
+                sess.dialog = {"text": "", "error": ""}
+                sess.report = lambda frac, text: None
+                if not keep or not reuse:
+                    self.close_session()
+        raise AssertionError("unreachable")
+
+    def _extract_once(self, sess: _Session, rne_path: Path, tag: str, save_dir: Path, tsv: Path, report) -> Path:
+        """起動済みの SymNavi で 1 本分: 開く → 保存 → 閉じる（文書だけ）→ 読む。"""
+        proc, watcher = sess.proc, sess.watcher
+        # 保存形式。Excel 経由は旧 VBA と同じ BIFF。直接は設定（既定 BIFF）
+        use_excel = self.cfg.dde_client == "excel" or self._use_excel
+        fmt = "BIFF" if use_excel else (self.cfg.save_format or "TXT").upper()
+        ext = {"TXT": ".txt", "CSV": ".csv", "BIFF": ".xls"}.get(fmt, ".txt")
+        out = save_dir / f"{tag[:8]}{ext}"
         try:
             out.unlink()
         except OSError:
             pass
-        proc = None
         ok = False
         dialog = {"text": "", "error": ""}
+        sess.dialog, sess.report = dialog, report
         excel = {"pid": 0}
-        watcher = winwatch.WindowWatcher(self.cfg.exe, on_dialog=lambda w: self._on_dialog(w, watcher, dialog, report),
-                                         mask=[self.cred.get("id", ""), self.cred.get("pass", "")])
         try:
-            report(0.02, "SymNavi を起動しています")
-            if winwatch.available():
-                watcher.poll()   # 起動前の Excel の画面も記録しておく（残った Excel・開いているブック）
-            proc = self._start()
-            self._wait_window(proc, watcher, report)
-            watcher.start()
-
             if use_excel:
                 self._dde_via_excel(rne_path, out, report, dialog, excel)
             else:
                 self.saved = None
                 try:
-                    self._dde_direct(rne_path, out, report, dialog, proc, watcher, fmt)
+                    self._dde_direct(rne_path, out, report, dialog, proc, watcher, fmt, sess=sess)
                 except ExtractError as e:
                     if e.code != "SYM-006" or not self.cfg.excel_fallback:
                         raise
@@ -640,6 +755,12 @@ class SymNaviExtractor(Extractor):
                     log.warning("直接の方式では SymNavi が保存できなかったため、旧 VBA と同じ Excel 経由に切り替えます: %s", e)
                     report(0.2, "旧 VBA と同じ方式（Excel 経由）でやり直しています")
                     self._use_excel = True
+                    if sess.api is not None:   # 直接の会話は以後使わない
+                        try:
+                            sess.api.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        sess.api = None
                     fmt = "BIFF"
                     out = save_dir / f"{tag[:8]}.xls"
                     try:
@@ -678,8 +799,6 @@ class SymNaviExtractor(Extractor):
             ok = True
             return tsv
         finally:
-            watcher.stop()
-            self._stop(proc)
             self._close_excel(excel["pid"])
             if ok and out.exists():
                 out.unlink()

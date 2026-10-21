@@ -72,7 +72,7 @@ def settings_snapshot(s: Any) -> Dict[str, Any]:
             "extract.mode": ex.mode, "extract.rne_dir": ex.rne_dir, "extract.tsv_dir": ex.tsv_dir,
             "symnavi.exe": sy.exe, "symnavi.server": sy.server, "symnavi.args": sy.args,
             "symnavi.sheet_name": sy.sheet_name, "symnavi.startup_wait_sec": sy.startup_wait_sec,
-            "symnavi.dde_timeout_sec": sy.dde_timeout_sec, "cscript.path": cs.path,
+            "symnavi.dde_timeout_sec": sy.dde_timeout_sec, "symnavi.reuse_session": sy.reuse_session, "cscript.path": cs.path,
             "cscript.timeout_sec": cs.timeout_sec, "output.save_dir": out.save_dir,
             "output.table_name": out.table_name, "output.empty_as_null": out.empty_as_null,
             "output.write_sqlite": out.write_sqlite, "output.also_write_csv": out.also_write_csv,

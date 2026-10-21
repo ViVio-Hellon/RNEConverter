@@ -53,6 +53,7 @@ async function waitHealth(ms = 15000) {
     await page.waitForSelector(".why-title");
     const title = await page.textContent(".why-title");
     check("失敗した出力・内容・エラーコードが出る", /SIKAODR/.test(title) && /TSV-002/.test(title), title);
+    await page.waitForSelector("#hist-list button", { timeout: 8000 });   // 一覧は詳細と別に読み込む
     const listText = await page.textContent("#hist-list");
     check("一覧に実行が出る（一部失敗・PC 名）", /一部失敗/.test(listText), listText.slice(0, 80));
     check("どの段階で失敗したかが帯で分かる", (await page.locator(".tl-seg.failed").count()) === 1);

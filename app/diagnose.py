@@ -223,8 +223,11 @@ def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
         facts.append("SymNavi との連携方式: " + ("直接（Excel を使わない）" if direct else "Excel 経由"))
     waits = [l for l in dde if l.startswith("connect wait")]
     ok = next((l for l in dde if l.startswith("connect ok")), None)
+    reuse = next((l for l in dde if l.startswith("connect reuse")), None)
     if ok:
         facts.append(f"SymNavi への接続: できた（{_kv(ok).get('sec', '?')} 秒）")
+    elif reuse:
+        facts.append(f"SymNavi への接続: 起動済みの SymNavi を続けて使った（{_kv(reuse).get('n', '?')} 本目。起動・ログインは省略）")
     elif waits or any(l.startswith("connect failed") for l in dde):
         last = _kv(waits[-1]).get("sec", "?") if waits else "?"
         facts.append(f"SymNavi への接続: できなかった（{last} 秒まで待った）")

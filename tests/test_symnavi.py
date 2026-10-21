@@ -55,7 +55,10 @@ class SymNaviExtractTest(unittest.TestCase):
         if fake is not None:
             ex.dde_factory = lambda: fake
         calls = []
-        tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: calls.append((f, t)))
+        try:
+            tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: calls.append((f, t)))
+        finally:
+            ex.close_session()   # 実行の最後（run_job）と同じく閉じる
         return tsv, calls
 
     def test_progress_in_japanese_and_short_save_path(self):
@@ -203,9 +206,9 @@ class DirectDdeTest(SymNaviExtractTest):
         holder = {}
         real_direct = ex._dde_direct
 
-        def direct(rne_path, xls, report, dialog, proc, watcher, fmt):
+        def direct(rne_path, xls, report, dialog, proc, watcher, fmt, **kw):
             holder["dialog"] = dialog
-            return real_direct(rne_path, xls, report, dialog, proc, watcher, fmt)
+            return real_direct(rne_path, xls, report, dialog, proc, watcher, fmt, **kw)
 
         # SymNavi が保存の命令に「保存できませんでした」の小窓を出す
         fake = FakeDde(lambda c: holder["dialog"].__setitem__("error", "集計値を「x」に保存できませんでした。"))
@@ -281,6 +284,130 @@ class DirectDdeTest(SymNaviExtractTest):
         with self.assertRaises(ExtractError) as cm:
             self.extract(FakeRunner([]), dde_client="python", fake=fake, startup_wait_sec=0)
         self.assertEqual(cm.exception.code, "SYM-002")
+
+
+class SessionTest(SymNaviExtractTest):
+    """SymNavi を 1 回だけ起動して、すべての RNE を続けて処理する。"""
+
+    def setUp(self):
+        super().setUp()
+        self.starts, self.stops = [], []
+        self.patches += [mock.patch.object(SymNaviExtractor, "_start", lambda s: self.starts.append(1)),
+                         mock.patch.object(SymNaviExtractor, "_stop", lambda s, p: self.stops.append(1))]
+        for p in self.patches[-2:]:
+            p.start()
+
+    def make(self, fakes, **cfg):
+        ex = SymNaviExtractor(SymNaviConfig(dde_client="python", **cfg), {"id": "u", "pass": "p"}, FakeRunner([]))
+        made = []
+
+        def factory():
+            made.append(fakes[len(made)])
+            return made[-1]
+
+        ex.dde_factory = factory
+        return ex, made
+
+    def run3(self, ex):
+        return [ex.extract(self.rne, tag, self.work, progress=lambda f, t: None) for tag in ("SIKAHIKI", "SIKALOT", "SIKAODR")]
+
+    def test_one_start_for_all_rne(self):
+        fake = FakeDde(DirectDdeTest.writer)
+        ex, made = self.make([fake])
+        with self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            tsvs = self.run3(ex)
+            self.assertEqual(self.stops, [])            # 処理の間は閉じない
+            ex.close_session()
+        self.assertTrue(all(t.exists() for t in tsvs))
+        self.assertEqual(len(self.starts), 1)            # 起動は 1 回
+        self.assertEqual(len(made), 1)                   # DDE の接続も 1 回
+        self.assertEqual([c.split("(")[0] for c in fake.commands], ["[Open", "[Save", "[Close", "[Open", "[Save", "[Close",
+                                                                   "[Open", "[Save", "[Close"])
+        self.assertTrue(fake.closed)
+        self.assertEqual(len(self.stops), 1)             # 最後に 1 回だけ閉じる
+        self.assertTrue(any("続けて使います（2 本目" in l for l in cm.output))
+        self.assertTrue(any("3 本を 1 回の起動で処理" in l for l in cm.output))
+        self.assertTrue(any("connect reuse n=2" in l for l in cm.output))
+        self.assertTrue(any("connect reuse n=3" in l for l in cm.output))
+        ex.close_session()                               # 2 回呼んでもよい
+        self.assertEqual(len(self.stops), 1)
+
+    def test_off_starts_each_time(self):
+        ex, made = self.make([FakeDde(DirectDdeTest.writer) for _ in range(3)], reuse_session=False)
+        self.run3(ex)
+        self.assertEqual((len(self.starts), len(self.stops), len(made)), (3, 3, 3))
+
+    def test_reused_symnavi_not_answering_is_restarted_once(self):
+        # 2 本目で、続けて使った SymNavi が開く命令を断り続ける → 起動し直してやり直す。残りは 1 本ごとに起動
+        refused = (False, 0, dde.NOTPROCESSED)
+        first = FakeDde(DirectDdeTest.writer, open_results=[(True, dde.DDE_FACK, 0), refused])
+        fresh = [FakeDde(DirectDdeTest.writer), FakeDde(DirectDdeTest.writer)]
+        ex, made = self.make([first] + fresh, startup_wait_sec=1)
+        with self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            tsvs = self.run3(ex)
+            ex.close_session()
+        self.assertTrue(all(t.exists() for t in tsvs))
+        self.assertTrue(any("起動し直してやり直します" in l for l in cm.output))
+        self.assertEqual(len(self.starts), 3)            # 1 本目 + 2 本目のやり直し + 3 本目（以降は 1 本ごと）
+        self.assertEqual(len(self.stops), 3)
+
+    def test_timeout_closes_symnavi_but_next_rne_runs(self):
+        stuck = FakeDde(None)                            # 受け付けたが保存しない（固まった）
+        ex, made = self.make([stuck, FakeDde(DirectDdeTest.writer)], dde_timeout_sec=1)
+        with self.assertRaises(ExtractError) as cm:
+            ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+        self.assertEqual(cm.exception.code, "SYM-004")
+        self.assertEqual(len(self.stops), 1)             # 固まった SymNavi は使い続けない
+        tsv = ex.extract(self.rne, "SIKALOT", self.work, progress=lambda f, t: None)
+        ex.close_session()
+        self.assertTrue(tsv.exists())
+        self.assertEqual(len(self.starts), 2)
+
+    def test_save_error_keeps_symnavi(self):
+        # 保存できない小窓（SYM-006）は SymNavi 自体は応答しているので、次の RNE も同じ SymNavi で続ける
+        holder = {}
+
+        def on_save(command):
+            if "SIKAHIKI" in command:   # 1 本目だけ、SymNavi が「保存できませんでした」の小窓を出す
+                holder["dialog"]["error"] = "集計値を「x」に保存できませんでした。"
+            else:
+                DirectDdeTest.writer(command)
+
+        ex, made = self.make([FakeDde(on_save)], excel_fallback=False)
+        real = ex._dde_direct
+
+        def direct(rne_path, xls, report, dialog, proc, watcher, fmt, **kw):
+            holder["dialog"] = dialog
+            return real(rne_path, xls, report, dialog, proc, watcher, fmt, **kw)
+
+        ex._dde_direct = direct
+        with self.assertRaises(ExtractError) as cm:
+            ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+        self.assertEqual(cm.exception.code, "SYM-006")
+        tsv = ex.extract(self.rne, "SIKALOT", self.work, progress=lambda f, t: None)
+        ex.close_session()
+        self.assertTrue(tsv.exists())
+        self.assertEqual((len(self.starts), len(self.stops), len(made)), (1, 1, 1))
+
+    def test_connect_failure_releases_dde(self):
+        fake = FakeDde(None, connect_fail=10_000)
+        ex, _ = self.make([fake], startup_wait_sec=0)
+        with self.assertRaises(ExtractError):
+            ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+        self.assertTrue(fake.closed)
+        self.assertEqual(len(self.stops), 1)
+
+    def test_start_failure_is_not_reused(self):
+        def bad_start(s):
+            self.starts.append(1)
+            raise ExtractError("SymNavi が見つかりません", "SYM-001")
+
+        with mock.patch.object(SymNaviExtractor, "_start", bad_start):
+            ex, _ = self.make([FakeDde(DirectDdeTest.writer)])
+            for _ in range(2):
+                with self.assertRaises(ExtractError):
+                    ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+        self.assertEqual(len(self.starts), 2)            # 起動できなかったものを「起動済み」と扱わない
 
 
 class XlsReaderTest(unittest.TestCase):

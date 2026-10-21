@@ -19,6 +19,7 @@
     "dde_timeout_sec": 120,
     "dde_client": "python",
     "save_format": "BIFF",
+    "reuse_session": true,
     "save_dir": "{DATA}/work"
   },
   "cscript": {

@@ -41,6 +41,7 @@ class SymNaviConfig:
     save_dir: str = "{DATA}/work"   # SymNavi に結果を保存させるフォルダ。%LOCALAPPDATA% の中は不可（Store 版 Python で SymNavi から見えない）
     excel_fallback: bool = True    # 直接で SymNavi が保存できない時、旧 VBA と同じ Excel 経由に自動で切り替える
     save_format: str = "BIFF"      # SymNavi の [Save] の形式。BIFF = Excel 97-2003（旧 VBA と同じ。Python で読む）/ TXT / CSV
+    reuse_session: bool = True     # SymNavi を 1 回だけ起動し、すべての RNE を続けて処理する（False = RNE ごとに起動し直す）
 
 
 @dataclass

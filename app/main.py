@@ -335,6 +335,11 @@ def _run_job_body(s: Settings, paths: AppPaths, reporter: Reporter, only, mode_o
                 run_build(entry, ctx, t_start)
             reporter.step(i, len(targets), f"{entry.output} 取り出し完了")
     finally:
+        # SymNavi は 1 回だけ起動して全 RNE を続けて処理する。取り出しが終わったらすぐ閉じる（生成の終わりは待たない）
+        try:
+            extractor.close_session()
+        except Exception:  # noqa: BLE001
+            log.warning("SymNavi を閉じる時にエラー", exc_info=True)
         if pool is not None:
             for f in futures:
                 f.result()   # run_build は例外を外に出さない

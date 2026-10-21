@@ -213,6 +213,10 @@
       <div class="field"><label for="f-save_format">SymNavi の保存形式（連携方式「直接」の時）</label>
         <select id="f-save_format" data-k="symnavi.save_format"><option value="BIFF">Excel 97-2003（通常。旧 VBA と同じ。ツールが直接読む）</option><option value="TXT">タブ区切りテキスト</option><option value="CSV">CSV</option></select>
         <p class="hint">SymNavi は指定によらず Excel 97-2003 で保存することがあります。ツールはファイルの中身を見て読み方を決めます。</p></div>
+      <div class="checks-inline">
+        <label><input type="checkbox" data-k="symnavi.reuse_session"> SymNavi を 1 回だけ起動して、すべての RNE を続けて処理する（通常。オフ = RNE ごとに起動し直す）</label>
+      </div>
+      <p class="hint">続けて処理すると、2 本目からは起動・ログインを省くので速くなります。続けて使った SymNavi が命令を受け付けない時は、ツールが自動で起動し直し、その実行の残りは 1 本ごとに起動します。</p>
       <div class="field"><label for="f-cscript">cscript.exe（ACE が 32bit なら C:\Windows\SysWOW64\cscript.exe）</label>
         <input id="f-cscript" data-k="cscript.path" type="text" spellcheck="false"></div>
     </details>
