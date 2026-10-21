@@ -19,6 +19,31 @@ def _clean_header(name: str, index: int) -> str:
     return n if n else f"F{index + 1}"
 
 
+def unique_columns(names: List[str]) -> List[str]:
+    """列名の重複を _2, _3 … を付けて解く。SQLite は英字の大文字・小文字を区別しないので、それも重複とみなす
+    （例: "BOX番号" と "Box番号"）。止めずに出力し、どの列を変えたかをログに残す。"""
+    import logging
+    seen: dict = {}
+    out: List[str] = []
+    for n in names:
+        key = n.casefold()
+        if key not in seen:
+            seen[key] = 1
+            out.append(n)
+            continue
+        k = seen[key]
+        while True:
+            k += 1
+            cand = f"{n}_{k}"
+            if cand.casefold() not in seen:
+                break
+        seen[key] = k
+        seen[cand.casefold()] = 1
+        out.append(cand)
+        logging.getLogger(__name__).warning("列名が重なるため変えました: %s → %s", n, cand)
+    return out
+
+
 def read_tsv(path: Path, encoding: str = "utf-8-sig") -> Tuple[List[str], List[List[str]]]:
     """列名リストと行リスト（各行は文字列のリスト）を返す。短い行は空文字で埋め、長い行は切り詰める。"""
     with open(path, "r", encoding=encoding, newline="") as f:
@@ -27,10 +52,7 @@ def read_tsv(path: Path, encoding: str = "utf-8-sig") -> Tuple[List[str], List[L
             header = next(reader)
         except StopIteration:
             raise TsvFormatError(f"TSV が空です: {path}")
-        columns = [_clean_header(h, i) for i, h in enumerate(header)]
-        if len(set(columns)) != len(columns):
-            dup = sorted({c for c in columns if columns.count(c) > 1})
-            raise TsvFormatError(f"列名が重複しています: {dup}")
+        columns = unique_columns([_clean_header(h, i) for i, h in enumerate(header)])
         n = len(columns)
         rows: List[List[str]] = []
         for raw in reader:

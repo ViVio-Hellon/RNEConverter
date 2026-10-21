@@ -40,5 +40,17 @@ class TypingRulesTest(unittest.TestCase):
         self.assertEqual(out2[1], (None, None, None, "2026-01-01 00:00:00"))
 
 
+class LongNumberTest(unittest.TestCase):
+    def test_long_digit_codes_stay_text(self):
+        from app.transform.typing_rules import infer_type
+        self.assertEqual(infer_type(["12345678901234567890", "1"]), "TEXT")   # 20 桁の番号
+        self.assertEqual(infer_type(["123456789012345", "1"]), "INTEGER")    # 15 桁までは数値
+        self.assertEqual(infer_type(["1234567890.1234567", "1.5"]), "TEXT")
+
+    def test_forced_integer_that_does_not_fit_is_kept_as_text(self):
+        from app.transform.typing_rules import convert_value
+        self.assertEqual(convert_value("99999999999999999999", "INTEGER", False), "99999999999999999999")
+
+
 if __name__ == "__main__":
     unittest.main()

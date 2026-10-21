@@ -99,5 +99,34 @@ class StoreTest(unittest.TestCase):
             pass
 
 
+class BuildRobustnessTest(unittest.TestCase):
+    """実機で 3 本とも「SQLite 生成」の始めで失敗した件の候補を、止めずに通す／原因を名指しする。"""
+
+    def test_duplicate_columns_by_case_are_renamed(self):
+        import tempfile
+        from pathlib import Path
+        from app.transform.tsv_reader import read_tsv
+        from app.transform.typing_rules import convert_rows, infer_types
+        from app.store.sqlite_writer import build_database
+        with tempfile.TemporaryDirectory() as d:
+            tsv = Path(d) / "a.tsv"
+            tsv.write_text("BOX番号\tBox番号\t数\t数\n1\t2\t3\t4\n", encoding="utf-8")
+            cols, rows = read_tsv(tsv)
+            self.assertEqual(cols, ["BOX番号", "Box番号_2", "数", "数_2"])
+            types = infer_types(cols, rows)
+            self.assertEqual(build_database(Path(d) / "a.sqlite3", "仕掛", cols, types, convert_rows(cols, rows, types)), 1)
+
+    def test_unwritable_value_names_the_column(self):
+        import tempfile
+        from pathlib import Path
+        from app.store.sqlite_writer import build_database
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RuntimeError) as cm:
+                build_database(Path(d) / "a.sqlite3", "t", ["品番", "数"], {"品番": "TEXT", "数": "INTEGER"},
+                               [("A", 1), ("B", 2 ** 70)])
+            self.assertIn("列「数」", str(cm.exception))
+            self.assertIn("1〜2 行目", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

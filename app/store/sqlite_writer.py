@@ -55,12 +55,20 @@ def build_database(db_path: Path, table: str, columns: Sequence[str], types: Dic
         conn.execute(f"PRAGMA journal_mode={journal_mode}")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(create_table_sql(table, columns, types))
+        try:
+            conn.execute(create_table_sql(table, columns, types))
+        except sqlite3.Error as e:
+            raise RuntimeError(f"表を作れません（{e}）。列 {len(columns)} 個: {', '.join(columns)[:500]}") from e
         placeholders = ", ".join("?" for _ in columns)
         sql = f"INSERT INTO {qi(table)} VALUES ({placeholders})"
         total = len(rows)
         for start in range(0, total, chunk):
-            conn.executemany(sql, rows[start:start + chunk])
+            part = rows[start:start + chunk]
+            try:
+                conn.executemany(sql, part)
+            except (sqlite3.Error, OverflowError, ValueError) as e:
+                raise RuntimeError(f"{start + 1}〜{start + len(part)} 行目を書けません（{type(e).__name__}: {e}）。"
+                                   f"{_find_bad_value(columns, types, part)}") from e
             if progress:
                 done_n = min(start + chunk, total)
                 progress(done_n / total if total else 1.0, f"{done_n:,} / {total:,} 行")
@@ -95,6 +103,17 @@ def build_database(db_path: Path, table: str, columns: Sequence[str], types: Dic
         raise RuntimeError(f"書込後の行数が一致しません: {count} != {len(rows)}")
     log.info("sqlite 生成: %s table=%s rows=%d cols=%d", db_path, table, count, len(columns))
     return count
+
+
+def _find_bad_value(columns: Sequence[str], types: Dict[str, str], rows: Sequence[tuple]) -> str:
+    """書けなかった時に、原因になった列と値を探す（なぜなぜの材料）。"""
+    for r_i, row in enumerate(rows):
+        if len(row) != len(columns):
+            return f"{r_i + 1} 件目の値の数が {len(row)}（列は {len(columns)}）"
+        for c, v in zip(columns, row):
+            if isinstance(v, int) and not -2 ** 63 <= v < 2 ** 63:
+                return f"列「{c}」（{types.get(c)}）の値 {v} が大きすぎます"
+    return ""
 
 
 def verify_database(db_path: Path, table: str) -> int:

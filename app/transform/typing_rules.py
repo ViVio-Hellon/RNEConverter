@@ -6,6 +6,7 @@
 - 日時はホスト側で "YYYY-MM-DD HH:MM:SS"（19 桁）の文字列で来る → TEXT のまま保持（ISO 8601 なので文字列比較で並ぶ）
 - 先頭ゼロ付きの番号・コード（"04082921", "0000000000", "00"）→ TEXT（INTEGER にすると失われる）
 - それ以外で全行が整数 → INTEGER、整数または小数 → REAL
+- 桁数が 15 を超える数字（コード・番号）→ TEXT（SQLite の整数に入りきらない／小数では桁が落ちるため）
 - 1 つでも数値に見えない値があれば TEXT（例: 指示_ﾗﾃﾗﾙﾎﾞｰ "1.5/1M"）
 - 空値は既定で空文字のまま（旧 accdb と同じ）。empty_as_null=True で NULL
 
@@ -21,6 +22,7 @@ INT_RE = re.compile(r"^-?\d+$")
 NUM_RE = re.compile(r"^-?(\d+\.\d*|\.\d+|\d+)$")
 
 TEXT, INTEGER, REAL = "TEXT", "INTEGER", "REAL"
+MAX_NUMERIC_DIGITS = 15   # これより長い数字は番号とみなして TEXT（2^63 も倍精度の 15〜16 桁も超えうる）
 VALID_TYPES = (TEXT, INTEGER, REAL)
 
 
@@ -41,6 +43,8 @@ def infer_type(values: Iterable[str]) -> str:
         if ISO_DATETIME.match(v):
             return TEXT
         if has_leading_zero(v):
+            return TEXT
+        if sum(ch.isdigit() for ch in v) > MAX_NUMERIC_DIGITS:
             return TEXT
         if all_int and not INT_RE.match(v):
             all_int = False
@@ -73,9 +77,11 @@ def convert_value(value: str, col_type: str, empty_as_null: bool):
         return None if empty_as_null else ""
     if col_type == INTEGER:
         try:
-            return int(v)
+            n = int(v)
         except ValueError:
             return float(v) if NUM_RE.match(v) else value
+        # 型を INTEGER と指定されても、SQLite の整数に入りきらない値は文字のまま入れる
+        return n if -2 ** 63 <= n < 2 ** 63 else value
     if col_type == REAL:
         try:
             return float(v)
