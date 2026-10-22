@@ -216,6 +216,8 @@ class RunRecordTest(unittest.TestCase):
             ev.set()
             raise ExtractError("子プロセスを止めたため失敗")
 
+        # 生成を並べると、2 本目の生成が先に中断を起こすことがある（試験の狙いは中断の記録なので並べない）
+        self.s.output.parallel_build = False
         with mock.patch.object(app_main, "build_database", cancel_then_fail):
             run_job(self.s, self.paths, ConsoleReporter(), cancel=ev)
         rec = runlog.load_run(self.runs()[0]["run_id"], self.logdir, self.paths.logs)

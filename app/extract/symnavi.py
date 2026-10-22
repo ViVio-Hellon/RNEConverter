@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..config import CscriptConfig, SymNaviConfig
-from . import dde, winwatch
+from . import clipboard, dde, winwatch
 from ..transform import xls_reader
 
 log = logging.getLogger(__name__)
@@ -254,6 +254,8 @@ class SymNaviExtractor(Extractor):
         self._sess: Optional[_Session] = None
         self._reuse_broken = False   # 続けて使った SymNavi が命令を受け付けなかったら True（以降は RNE ごとに起動）
         self._marks: List[Tuple[str, float]] = []
+        self._saved_enc: Optional[str] = None
+        self._compare: Dict[str, object] = {}   # 「比べる」の時: 受け取り方ごとの (結果, 秒, 失敗の理由)
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -422,6 +424,51 @@ class SymNaviExtractor(Extractor):
         parts = [f"{label} {t - m[i][1]:.1f} 秒" for i, (label, t) in enumerate(m[1:])]
         log.info("抽出の内訳 %s: %s / 合計 %.1f 秒", tag, " / ".join(parts), m[-1][1] - m[0][1])
 
+    def _log_compare(self, tag: str, main_tsv: Path, main_out: Path) -> None:
+        """「比べる」: ファイル（xls）で受け取った表と、クリップボード・CSV 保存で受け取った表の時間と中身の違いを記録する。"""
+        from ..transform.tsv_reader import read_tsv
+        cmp = self._compare
+        file_sec = float(cmp.get("file_sec") or 0.0)   # type: ignore[arg-type]
+        main_cols, main_rows = read_tsv(main_tsv)
+        lines = [f"ファイル（xls）{file_sec:.1f} 秒・{len(main_rows):,} 行 × {len(main_cols)} 列"]
+        for key, label in (("clipboard", "クリップボード"), ("csv", "CSV で保存")):
+            if key not in cmp:
+                continue
+            got, sec, why = cmp[key]   # type: ignore[misc]
+            if got is None:
+                lines.append(f"{label} {sec:.1f} 秒・受け取れず（{why}）")
+                continue
+            path, kind, enc = got
+            try:
+                alt_tsv = main_tsv.with_name(main_tsv.stem + f"_{key}.tsv")
+                if kind == "BIFF":
+                    xls_reader.xls_to_tsv(path, alt_tsv, self.cfg.sheet_name)
+                    kind_text = "中身は xls（形式の指定は効かない）"
+                else:
+                    text_to_tsv(path, alt_tsv, "CSV" if kind == "CSV" else "TXT", encoding=enc)
+                    kind_text = f"中身は {kind}"
+                cols, rows = read_tsv(alt_tsv)
+                diffs, examples = 0, []
+                for i in range(min(len(rows), len(main_rows))):
+                    a, b = main_rows[i], rows[i]
+                    for j in range(min(len(a), len(b), len(main_cols))):
+                        if a[j] != b[j]:
+                            diffs += 1
+                            if len(examples) < 4:
+                                examples.append(f"「{main_cols[j]}」{i + 2} 行目 xls「{a[j][:30]}」/ {label}「{b[j][:30]}」")
+                same_head = "列名同じ" if cols == main_cols else f"列名ちがう（{label}: {', '.join(cols[:5])}…）"
+                lines.append(f"{label} {sec:.1f} 秒・{len(rows):,} 行 × {len(cols)} 列・{kind_text}・{same_head}・"
+                             f"値のちがい {diffs:,} 個" + (f"（例: {' / '.join(examples)}）" if examples else ""))
+            except Exception as e:  # noqa: BLE001
+                lines.append(f"{label} {sec:.1f} 秒・読めず（{e}）")
+            finally:
+                for f in (path, main_tsv.with_name(main_tsv.stem + f"_{key}.tsv")):
+                    try:
+                        Path(f).unlink()
+                    except OSError:
+                        pass
+        log.warning("比べる %s: %s", tag, " ／ ".join(lines))
+
     def _keep_minimized(self, proc: Optional[subprocess.Popen]) -> None:
         """SymNavi の画面を最小化に戻す。SymNavi（MFC）は 2 本目以降の RNE を開くたびに画面を元の大きさに戻して
         前に出す（最小化で起動する指定は最初の 1 回しか効かない）。小窓は最小化中も見張りで見える。"""
@@ -498,8 +545,45 @@ class SymNaviExtractor(Extractor):
             self._keep_minimized(proc)
             self._mark("問い合わせ（処理中）")
 
+            # --- クリップボードで受け取る（設定 symnavi.receive）。だめならファイル（保存）で受け取る ---
+            mode = (self.cfg.receive or "file").lower()
+            if mode in ("clipboard", "compare"):
+                t_c = time.time()
+                try:
+                    got_clip = self._copy_once(api, xls.parent, xls.stem, limit, report, dialog, dead, L, proc)
+                except ExtractError as e:
+                    if dead():
+                        raise
+                    dialog.update(text="", error="")
+                    self._compare["clipboard"] = (None, time.time() - t_c, str(e))
+                    log.warning("クリップボードで受け取れなかったため、ファイル（保存）で受け取ります: %s", e)
+                else:
+                    if mode == "clipboard":
+                        self.saved = got_clip[:2]
+                        self._saved_enc = got_clip[2]
+                        return
+                    self._compare["clipboard"] = (got_clip, time.time() - t_c, "")
+                if mode == "compare":
+                    # 保存の形式が効くかを確かめる（引数の間に空白の無い書き方で CSV を頼む）
+                    csv_path = xls.with_name(xls.stem + "_cmp.csv")
+                    try:
+                        csv_path.unlink()
+                    except OSError:
+                        pass
+                    t_s = time.time()
+                    L(f"save compare format=CSV path={csv_path}")
+                    ok_csv = self._save_once(api, csv_path, "CSV", limit, report, dialog, dead, L, compact=True)
+                    took = time.time() - t_s
+                    dialog.update(text="", error="")
+                    if ok_csv:
+                        kind = "CSV" if not xls_reader.is_xls(csv_path) else "BIFF"
+                        self._compare["csv"] = ((csv_path, kind, "cp932"), took, "")
+                    else:
+                        self._compare["csv"] = (None, took, "保存されなかった")
+
             # --- 保存。SymNavi が「保存できませんでした」を出したら、保存先・形式を変えて試す ---
             attempts = self._save_attempts(xls, fmt, rne_path)
+            t_file0 = time.time()
             failures: List[str] = []
             for i, (path, f) in enumerate(attempts, 1):
                 dialog["error"] = ""
@@ -511,6 +595,8 @@ class SymNaviExtractor(Extractor):
                 got = self._save_once(api, path, f, limit, report, dialog, dead, L)
                 if got:
                     self.saved = (path, f)
+                    if mode == "compare":
+                        self._compare["file_sec"] = time.time() - t_file0
                     if i > 1:
                         log.warning("SymNavi は %s（%s）になら保存できました。うまくいかなかった保存先: %s",
                                     path, f, " / ".join(failures))
@@ -566,7 +652,58 @@ class SymNaviExtractor(Extractor):
     FILE_POLL_SEC = 0.25
     STABLE_SEC = 0.75
 
-    def _save_once(self, api, path: Path, fmt: str, limit: int, report, dialog: Dict[str, str], dead, L) -> bool:
+    def _copy_once(self, api, out_dir: Path, stem: str, limit: int, report, dialog: Dict[str, str], dead, L,
+                   proc: Optional[subprocess.Popen]) -> Tuple[Path, str, str]:
+        """[Copy()] で SymNavi に問い合わせ表をクリップボードへ出させて読む。戻り値: (ファイル, 形式, 文字コード)。
+
+        利用者のコピーと重なったら使わない（通し番号と持ち主で確かめる）。読んだら利用者の文字を戻す。"""
+        if not clipboard.available():
+            raise ExtractError("クリップボードは Windows でのみ使えます", "CLP-001")
+        user_text = clipboard.get_text()
+        seq0 = clipboard.sequence()
+        report(0.25, "SymNavi が結果をクリップボードに出しています")
+        ok, _res, err = dde.execute_with_retry(api, "[Copy()]", max(limit, 1) * 1000, self.cfg.startup_wait_sec, L, "copy",
+                                               cancel=lambda: dead() or bool(dialog.get("error")))
+        seq1 = seq0
+        try:
+            if dialog.get("error"):
+                raise ExtractError(f"SymNavi がエラーを表示しました:「{dialog['error']}」（コピー）", "CLP-001")
+            if not ok:
+                raise ExtractError(f"SymNavi がコピーの命令を処理しませんでした（{dde.err_name(err)}）", "CLP-001")
+            t0 = time.time()
+            while clipboard.sequence() == seq0 and time.time() - t0 < 5:
+                api.pump(0.1)
+            seq1 = clipboard.sequence()
+            if seq1 == seq0:
+                raise ExtractError("SymNavi がクリップボードに何も出しませんでした", "CLP-001")
+            owner = clipboard.owner_pid()
+            if proc is not None and owner and owner != proc.pid:
+                raise ExtractError("クリップボードが SymNavi 以外のアプリに書き換えられました（利用者のコピーと重なった可能性）", "CLP-001")
+            try:
+                name, data, names = clipboard.read_table()
+            except clipboard.ClipboardError as e:
+                raise ExtractError(str(e), "CLP-001") from e
+            if clipboard.sequence() != seq1:
+                raise ExtractError("読んでいる間にクリップボードが書き換えられました", "CLP-001")
+            L(f"copy ok formats={','.join(names)} using={name} bytes={len(data)}")
+        finally:
+            # SymNavi の表を置いたままにせず、利用者が入れていた文字を戻す。利用者がその後に別の物をコピーしていたら触らない
+            if seq1 != seq0 and clipboard.sequence() == seq1:
+                try:
+                    clipboard.put_text(user_text)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._mark("コピー（クリップボード）")
+        if name == "CF_UNICODETEXT":
+            path = out_dir / f"{stem}_clip.txt"
+            path.write_bytes(data.decode("utf-16-le", errors="replace").encode("utf-8"))
+            return path, "TXT", "utf-8"
+        path = out_dir / f"{stem}_clip.csv"
+        path.write_bytes(data)
+        return path, "CSV", "cp932"
+
+    def _save_once(self, api, path: Path, fmt: str, limit: int, report, dialog: Dict[str, str], dead, L,
+                   compact: bool = False) -> bool:
         """[Save] を送り、ファイルができて大きさが落ち着いたら True。SymNavi がエラーの小窓を出したら False。"""
         ts = time.time()
         stop = threading.Event()
@@ -582,7 +719,7 @@ class SymNaviExtractor(Extractor):
         try:
             # 小窓（エラー）が出たら送り直さない。断られても同じ小窓が積み上がるだけなので
             ok, _res, err = dde.execute_with_retry(
-                api, f'[Save("{path}", "{fmt}")]', self.SAVE_ACK_SEC * 1000, self.cfg.startup_wait_sec, L, "save",
+                api, (f'[Save("{path}","{fmt}")]' if compact else f'[Save("{path}", "{fmt}")]'), self.SAVE_ACK_SEC * 1000, self.cfg.startup_wait_sec, L, "save",
                 cancel=lambda: dead() or bool(dialog.get("error")))
         finally:
             stop.set()
@@ -799,6 +936,7 @@ class SymNaviExtractor(Extractor):
         except OSError:
             pass
         ok = False
+        self.saved, self._saved_enc, self._compare = None, None, {}
         dialog = {"text": "", "error": ""}
         sess.dialog, sess.report = dialog, report
         excel = {"pid": 0}
@@ -861,10 +999,12 @@ class SymNaviExtractor(Extractor):
                     self._xls_by_ace(out, tsv, report)
             else:
                 report(0.7, f"SymNavi の結果（テキスト）を読み込んでいます ({size:,} bytes)")
-                n_rows, n_cols = text_to_tsv(out, tsv, "CSV" if fmt == "CSV" else "TXT")
+                n_rows, n_cols = text_to_tsv(out, tsv, "CSV" if fmt == "CSV" else "TXT", encoding=self._saved_enc or "cp932")
                 log.info("テキストから TSV へ: %d 行 × %d 列", n_rows, n_cols)
             self._mark("読込（TSV へ）")
             self._log_marks(tag)
+            if self._compare:
+                self._log_compare(tag, tsv, out)
             report(1.0, "抽出完了")
             if not tsv.exists():
                 raise ExtractError(f"TSV が作られませんでした: {tsv}", "XLS-001" if fmt == "BIFF" else "TSV-001")

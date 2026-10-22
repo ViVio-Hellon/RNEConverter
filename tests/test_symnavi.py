@@ -440,6 +440,99 @@ class SessionTest(SymNaviExtractTest):
         self.assertEqual(len(self.starts), 2)            # 起動できなかったものを「起動済み」と扱わない
 
 
+class FakeClipboard:
+    """Windows のクリップボードの代わり。SymNavi の [Copy()] で content が載る。"""
+
+    def __init__(self, content=None, user_text="利用者のメモ", owner=0):
+        self.seq, self.user_text, self.owner = 10, user_text, owner
+        self.content, self.put = content, []
+
+    def on_copy(self):
+        if self.content is not None:
+            self.seq += 1
+
+    def patches(self):
+        from app.extract import clipboard as cb
+        return [mock.patch.object(cb, "available", lambda: True),
+                mock.patch.object(cb, "sequence", lambda: self.seq),
+                mock.patch.object(cb, "get_text", lambda: self.user_text),
+                mock.patch.object(cb, "owner_pid", lambda: self.owner),
+                mock.patch.object(cb, "read_table", lambda prefer=("Csv",): ("Csv", self.content, ["Csv", "CF_TEXT"])),
+                mock.patch.object(cb, "put_text", lambda t: self.put.append(t))]
+
+
+class CopyDde(FakeDde):
+    def __init__(self, clip, *a, **k):
+        super().__init__(*a, **k)
+        self.clip = clip
+
+    def execute(self, command, timeout_ms):
+        if command == "[Copy()]":
+            self.commands.append(command)
+            self.clip.on_copy()
+            return True, dde.DDE_FACK, 0
+        return super().execute(command, timeout_ms)
+
+
+class ClipboardReceiveTest(SymNaviExtractTest):
+    CSV = "ﾛｯﾄ番号,数量,備考\r\nL3283B0,12,\"A, B\"\r\n0012,,\r\n".encode("cp932")
+
+    def run_with(self, clip, receive, writer=DirectDdeTest.writer, **cfg):
+        fake = CopyDde(clip, writer)
+        ps = clip.patches()
+        for x in ps:
+            x.start()
+        try:
+            with self.assertLogs("app.extract.symnavi", "INFO") as cm:
+                tsv, _ = self.extract(FakeRunner([]), dde_client="python", fake=fake, receive=receive, **cfg)
+        finally:
+            for x in ps:
+                x.stop()
+        return tsv, fake, cm.output
+
+    def test_clipboard_is_used_without_saving(self):
+        clip = FakeClipboard(self.CSV)
+        tsv, fake, logs = self.run_with(clip, "clipboard")
+        self.assertEqual(tsv.read_text(encoding="utf-8").splitlines(), ["ﾛｯﾄ番号\t数量\t備考", "L3283B0\t12\tA, B", "0012\t\t"])
+        self.assertEqual([c.split("(")[0] for c in fake.commands], ["[Open", "[Copy", "[Close"])   # 保存させない
+        self.assertEqual(clip.put, ["利用者のメモ"])                          # 利用者の文字を戻す
+        self.assertTrue(any("コピー（クリップボード）" in l for l in logs))
+
+    def test_someone_else_copied_falls_back_to_file(self):
+        clip = FakeClipboard(self.CSV, owner=999)   # SymNavi 以外の持ち主（proc が無い試験では owner は比べない）
+        with mock.patch.object(SymNaviExtractor, "_start", lambda s: type("P", (), {"pid": 1, "poll": staticmethod(lambda: None)})()):
+            tsv, fake, logs = self.run_with(clip, "clipboard")
+        self.assertTrue(any(c.startswith("[Save(") for c in fake.commands))     # ファイルで受け取り直した
+        self.assertTrue(any("ファイル（保存）で受け取ります" in l for l in logs))
+
+    def test_nothing_on_clipboard_falls_back(self):
+        clip = FakeClipboard(None)
+        tsv, fake, logs = self.run_with(clip, "clipboard")
+        self.assertTrue(tsv.exists())
+        self.assertTrue(any(c.startswith("[Save(") for c in fake.commands))
+        self.assertEqual(clip.put, [])                                         # 何も載っていなければ触らない
+
+    def test_compare_records_time_and_differences(self):
+        clip = FakeClipboard(self.CSV)
+
+        def xls_writer(command):
+            Path(command.split('"')[1]).write_bytes(XLS_FIXTURE.read_bytes())
+
+        tsv, fake, logs = self.run_with(clip, "compare", writer=xls_writer)
+        saves = [c for c in fake.commands if c.startswith("[Save(")]
+        self.assertEqual(len(saves), 2)
+        self.assertRegex(saves[0], r'^\[Save\(".*_cmp\.csv","CSV"\)\]$')        # 空白なしの書き方で CSV を試す
+        self.assertIn('", "BIFF")]', saves[1])
+        line = next(l for l in logs if "比べる SIKAHIKI" in l)
+        self.assertIn("ファイル（xls）", line)
+        self.assertIn("クリップボード", line)
+        self.assertIn("値のちがい", line)
+        self.assertIn("CSV で保存", line)
+        self.assertIn("中身は xls（形式の指定は効かない）", line)
+        self.assertEqual(len(tsv.read_text(encoding="utf-8").splitlines()), 502)   # 出力はファイル（xls）の方
+        self.assertEqual(sorted(p.name for p in tsv.parent.iterdir()), [tsv.name])  # 比べた一時ファイルは消す
+
+
 class XlsReaderTest(unittest.TestCase):
     """標準ライブラリだけの xls 読み取り（期待値は xlrd で読んだ値と全セル一致を確認済み）。"""
 

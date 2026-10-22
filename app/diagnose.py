@@ -273,7 +273,7 @@ def symnavi_facts(events: List[Dict[str, Any]]) -> List[str]:
             facts.append("保存の指示がすぐ（2 秒未満で）返ったのに結果が無い（旧 VBA では保存に 15〜30 秒）。"
                          "SymNavi が命令を受け流し、問い合わせが動いていない疑い")
     for e in events:
-        if e.get("msg", "").startswith("抽出の内訳"):
+        if e.get("msg", "").startswith(("抽出の内訳", "比べる ")):
             facts.append(e["msg"])
     shown = [e["msg"] for e in events if "の画面が出ました" in e.get("msg", "") or "の画面が変わりました" in e.get("msg", "")]
     for m in shown[:12]:

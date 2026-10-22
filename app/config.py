@@ -41,6 +41,7 @@ class SymNaviConfig:
     save_dir: str = "{DATA}/work"   # SymNavi に結果を保存させるフォルダ。%LOCALAPPDATA% の中は不可（Store 版 Python で SymNavi から見えない）
     excel_fallback: bool = True    # 直接で SymNavi が保存できない時、旧 VBA と同じ Excel 経由に自動で切り替える
     save_format: str = "BIFF"      # SymNavi の [Save] の形式。BIFF = Excel 97-2003（旧 VBA と同じ。Python で読む）/ TXT / CSV
+    receive: str = "file"          # 結果の受け取り方。file = 保存させた xls / clipboard = [Copy()] でクリップボード（失敗したら file）/ compare = 両方で取り比べて記録（出力は file）
     reuse_session: bool = True     # SymNavi を 1 回だけ起動し、すべての RNE を続けて処理する（False = RNE ごとに起動し直す）
 
 
@@ -223,6 +224,8 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
         errors.append(f"log.keep_days が数値ではありません: {s.log.keep_days}")
     if s.symnavi.save_format.upper() not in ("TXT", "CSV", "BIFF"):
         errors.append(f"symnavi.save_format が不正です: {s.symnavi.save_format}（TXT / CSV / BIFF）")
+    if s.symnavi.receive not in ("file", "clipboard", "compare"):
+        errors.append(f"symnavi.receive が不正です: {s.symnavi.receive}（file / clipboard / compare）")
     if s.symnavi.dde_client not in ("python", "excel"):
         errors.append(f"symnavi.dde_client が不正です: {s.symnavi.dde_client}（python / excel）")
     if s.extract.mode not in ("symnavi", "tsv_dir"):

@@ -20,6 +20,7 @@
     "dde_client": "python",
     "save_format": "BIFF",
     "reuse_session": true,
+    "receive": "file",
     "save_dir": "{DATA}/work"
   },
   "cscript": {
