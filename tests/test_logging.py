@@ -220,11 +220,10 @@ class RunRecordTest(unittest.TestCase):
 
     def test_unexpected_error_is_recorded_and_next_rne_continues(self):
         orig = app_main.build_database
-        calls = {"n": 0}
 
         def flaky(*a, **k):
-            calls["n"] += 1
-            if calls["n"] == 1:
+            # 生成は並べて走るので「最初の呼び出し」ではなく A の生成で落とす（順番に頼らない）
+            if Path(a[0]).name.startswith("A_"):
                 raise KeyError("想定外")
             return orig(*a, **k)
 
