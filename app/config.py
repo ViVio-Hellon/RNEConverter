@@ -153,6 +153,27 @@ def expand_path(value: str, app_root: Path, local_base: Path) -> str:
                  .replace("{LOCALAPPDATA}", str(local_base)))
 
 
+LOG_TOOL_DIR = "RNEConverter"
+
+
+def log_folder(path: str, local_base: Path) -> str:
+    """ログの保存先（展開済み）に、このツールのフォルダ（RNEConverter）を付ける。
+    共有のログフォルダには ほかのツールのログも置かれるので、どのツールのものか分かるようにする。
+    データの場所（%USERPROFILE%\\RNEConverter）の中や、すでに RNEConverter という名前のフォルダならそのまま。"""
+    if not path:
+        return path
+    p = Path(path)
+    if p.name.lower() == LOG_TOOL_DIR.lower():
+        return path
+    try:
+        if os.path.normcase(os.path.abspath(p)).startswith(os.path.normcase(os.path.abspath(local_base)) + os.sep) \
+                or os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(local_base)):
+            return path
+    except (OSError, ValueError):
+        pass
+    return str(p / LOG_TOOL_DIR)
+
+
 def load_settings(app_root: Path, local_base: Path) -> Settings:
     cfg_dir = app_root / "config"
     _read_json(cfg_dir / "settings.json")          # 既定値のファイルが無い・壊れている時はここで知らせる
@@ -183,7 +204,7 @@ def load_settings(app_root: Path, local_base: Path) -> Settings:
     s.extract.rne_dir = expand_path(s.extract.rne_dir, app_root, local_base)
     s.extract.tsv_dir = expand_path(s.extract.tsv_dir, app_root, local_base)
     s.symnavi.save_dir = expand_path(s.symnavi.save_dir, app_root, local_base) if s.symnavi.save_dir else ""
-    s.log.dir = expand_path(s.log.dir, app_root, local_base) if s.log.dir else ""
+    s.log.dir = log_folder(expand_path(s.log.dir, app_root, local_base), local_base) if s.log.dir else ""
     for b in s.backup_list:
         b.source_dir = expand_path(b.source_dir, app_root, local_base)
         b.target_dir = expand_path(b.target_dir, app_root, local_base)

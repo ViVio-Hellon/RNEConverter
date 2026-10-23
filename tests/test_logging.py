@@ -157,6 +157,43 @@ class RunRecordTest(unittest.TestCase):
     def runs(self):
         return runlog.list_runs(self.logdir, self.paths.logs)["runs"]
 
+    def test_names_carry_tool_name(self):
+        run_job(self.s, self.paths, ConsoleReporter())
+        run_id = self.runs()[0]["run_id"]
+        self.assertTrue((self.logdir / "runs" / run_id[:6] / f"rneconverter_{run_id}.json").is_file())
+        self.assertTrue(list((self.logdir / "runs").glob("rneconverter_index_*.jsonl")))
+        self.assertFalse(list((self.logdir / "runs").glob("index_*.jsonl")))
+
+    def test_old_names_and_old_place_are_still_read(self):
+        # 以前の置き方: <保存先>\runs\<月>\<実行番号>.json と index_<PC>.jsonl（ツールのフォルダ・名前なし）
+        run_job(self.s, self.paths, ConsoleReporter())
+        run_id = self.runs()[0]["run_id"]
+        share = self.logdir.parent / "oldshare"
+        old_runs = share / "runs"
+        (old_runs / run_id[:6]).mkdir(parents=True)
+        new_runs = self.logdir / "runs"
+        (new_runs / run_id[:6] / f"rneconverter_{run_id}.json").rename(old_runs / run_id[:6] / f"{run_id}.json")
+        idx = next(new_runs.glob("rneconverter_index_*.jsonl"))
+        idx.rename(old_runs / idx.name.replace("rneconverter_", ""))
+        target = share / "RNEConverter"                                # 今の保存先（ツールのフォルダ）
+        got = runlog.list_runs(target, self.paths.logs)["runs"]
+        self.assertEqual([r["run_id"] for r in got], [run_id])
+        self.assertEqual(runlog.load_run(run_id, target, self.paths.logs)["run_id"], run_id)
+        # 保持期間を過ぎたら、以前の名前の分も消す
+        from datetime import datetime, timedelta
+        n = runlog.prune_runs(share, datetime.now() + timedelta(days=1), got[0]["host"])
+        self.assertEqual(n, 1)
+        self.assertFalse(old_runs.exists())
+
+    def test_log_folder_rule(self):
+        from app.config import log_folder
+        base = Path(self.tmp.name)
+        data = base / "home" / "RNEConverter"
+        self.assertEqual(log_folder(str(base / "share" / "logs"), data), str(base / "share" / "logs" / "RNEConverter"))
+        self.assertEqual(log_folder(str(base / "share" / "RNEConverter"), data), str(base / "share" / "RNEConverter"))
+        self.assertEqual(log_folder(str(data / "logs"), data), str(data / "logs"))   # データの場所の中はそのまま
+        self.assertEqual(log_folder("", data), "")
+
     def test_record_and_index(self):
         rc = run_job(self.s, self.paths, ConsoleReporter())
         self.assertEqual(rc, 1)                                  # C は TSV が無いので失敗

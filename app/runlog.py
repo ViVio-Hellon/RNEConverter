@@ -8,7 +8,9 @@
 - 失敗: エラーコード、段階、例外の型・内容・原因の連鎖・トレースバック
 - その実行中に出たログ行（上限あり）
 
-置き場所: <log.dir>\\runs\\<YYYYMM>\\<実行番号>.json と <log.dir>\\runs\\index_<PC名>.jsonl
+置き場所: <log.dir>\\RNEConverter\\runs\\<YYYYMM>\\rneconverter_<実行番号>.json と
+          <log.dir>\\RNEConverter\\runs\\rneconverter_index_<PC名>.jsonl（ファイル名にツール名を入れる）。
+以前の名前（<実行番号>.json・index_<PC名>.jsonl）と以前の場所（<log.dir> 直下）も読む。
 保存先に書けない時はこの PC（%LOCALAPPDATA%\\…\\logs）に書く。履歴は両方を合わせて見る。
 """
 from __future__ import annotations
@@ -373,15 +375,26 @@ def summary(rec: Dict[str, Any]) -> Dict[str, Any]:
             "errors": [x[:200] for x in rec.get("errors", [])][:10]}
 
 
+PREFIX = "rneconverter_"   # 共有のログフォルダで、どのツールのファイルか分かるように
+
+
+def record_name(run_id: str) -> str:
+    return f"{PREFIX}{run_id}.json"
+
+
+def index_name(host: str) -> str:
+    return f"{PREFIX}index_{host}.jsonl"
+
+
 def _write_to(folder: Path, rec: Dict[str, Any]) -> Path:
     month = rec["run_id"][:6]
     d = folder / "runs" / month
     d.mkdir(parents=True, exist_ok=True)
-    p = d / f"{rec['run_id']}.json"
+    p = d / record_name(rec["run_id"])
     tmp = p.with_name(p.name + f".tmp-{os.getpid()}")
     tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, p)
-    idx = folder / "runs" / f"index_{rec.get('host') or host_name()}.jsonl"
+    idx = folder / "runs" / index_name(rec.get("host") or host_name())
     with open(idx, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(summary(rec), ensure_ascii=False) + "\n")
     return p
@@ -408,6 +421,9 @@ def _folders(target: Path, local: Path) -> List[Path]:
     out = [Path(target)]
     if os.path.normcase(str(target)) != os.path.normcase(str(local)):
         out.append(Path(local))
+    # 以前の置き方: ツールのフォルダ（RNEConverter）を作る前は、保存先の直下に runs があった
+    if Path(target).name == "RNEConverter":
+        out.append(Path(target).parent)
     return out
 
 
@@ -419,7 +435,8 @@ def list_runs(target: Path, local: Path, limit: int = 200, failed_only: bool = F
     for folder in _folders(target, local):
         def read(folder: Path = folder) -> List[Dict[str, Any]]:
             rows = []
-            for idx in sorted((folder / "runs").glob("index_*.jsonl")):
+            runs = folder / "runs"
+            for idx in sorted(list(runs.glob(f"{PREFIX}index_*.jsonl")) + list(runs.glob("index_*.jsonl"))):
                 try:
                     with open(idx, encoding="utf-8") as f:
                         for line in f:
@@ -455,16 +472,19 @@ def load_run(run_id: str, target: Path, local: Path, timeout: float = 8.0) -> Op
     if not RUN_ID_RE.match(run_id or ""):
         raise ValueError("実行番号の形が不正です")
     for folder in _folders(target, local):
-        p = folder / "runs" / run_id[:6] / f"{run_id}.json"
-        try:
-            return _within(lambda p=p: json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None, timeout)
-        except Exception:  # noqa: BLE001
-            continue
+        for name in (record_name(run_id), f"{run_id}.json"):   # 今の名前、以前の名前
+            p = folder / "runs" / run_id[:6] / name
+            try:
+                got = _within(lambda p=p: json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None, timeout)
+            except Exception:  # noqa: BLE001
+                continue
+            if got is not None:
+                return got
     return None
 
 
 def prune_runs(folder: Path, limit: datetime, host: str) -> int:
-    """保持期間を過ぎた**この PC の**実行記録を消し、index から外す。"""
+    """保持期間を過ぎた**この PC の**実行記録を消し、index から外す（今の名前・以前の名前の両方）。"""
     runs = folder / "runs"
     if not runs.is_dir():
         return 0
@@ -474,7 +494,8 @@ def prune_runs(folder: Path, limit: datetime, host: str) -> int:
         if not month.is_dir():
             continue
         for p in month.glob(f"*-{host}.json"):
-            if p.stem < stamp:
+            run_id = p.stem[len(PREFIX):] if p.stem.startswith(PREFIX) else p.stem
+            if run_id < stamp:
                 try:
                     p.unlink()
                     n += 1
@@ -485,14 +506,23 @@ def prune_runs(folder: Path, limit: datetime, host: str) -> int:
                 month.rmdir()
         except OSError:
             pass
-    idx = runs / f"index_{host}.jsonl"
-    if idx.is_file() and n:
+    for idx in (runs / index_name(host), runs / f"index_{host}.jsonl"):
+        if not (idx.is_file() and n):
+            continue
         try:
             keep = [l for l in idx.read_text(encoding="utf-8").splitlines()
                     if l.strip() and (json.loads(l).get("run_id") or "") >= stamp]
+            if not keep:
+                idx.unlink()
+                continue
             tmp = idx.with_name(idx.name + f".tmp-{os.getpid()}")
-            tmp.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+            tmp.write_text("\n".join(keep) + "\n", encoding="utf-8")
             os.replace(tmp, idx)
         except (OSError, ValueError):
             pass
+    try:
+        if not any(runs.iterdir()):
+            runs.rmdir()
+    except OSError:
+        pass
     return n

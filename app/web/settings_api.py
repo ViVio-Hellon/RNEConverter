@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from .. import config_store
-from ..config import expand_path
+from ..config import expand_path, log_folder
 
 
 class SettingsInputError(ValueError):
@@ -93,7 +93,7 @@ def load_form(app_root: Path, local_base: Path) -> Dict[str, Any]:
         "credentials_file": str(config_store.credentials_path(local_base)),
         "data_dir": str(local_base),
         "user_settings": str(config_store.user_settings_path() or (app_root / "config" / "settings.json")),
-        "log_dir": (expand_path(form["log"]["dir"], app_root, local_base) if str(form["log"]["dir"]).strip()
+        "log_dir": (log_folder(expand_path(form["log"]["dir"], app_root, local_base), local_base) if str(form["log"]["dir"]).strip()
                     else str(local_base / "logs")),
         "log_local": str(local_base / "logs"),
         "symnavi_save_dir": expand_path(str(form["symnavi"]["save_dir"] or ""), app_root, local_base),

@@ -3,9 +3,13 @@
 置き場所は設定（settings.json の log.dir）で決める。既定は %LOCALAPPDATA%\\RNEConverter\\logs。
 共有フォルダにすれば全 PC の記録を 1 か所で見られる（ファイル名に PC 名が入るので混ざらない）。
 
-  <log.dir>\\rneconverter_<PC名>_<YYYYMMDD>.log   … テキストログ。1 行ごとに [実行番号] が付く
-  <log.dir>\\runs\\<YYYYMM>\\<実行番号>.json       … 実行記録（runlog.py。履歴タブ・なぜなぜの材料）
-  <log.dir>\\runs\\index_<PC名>.jsonl              … 実行記録の一覧（1 実行 1 行）
+共有のログフォルダには ほかのツールのログも置かれるので、<log.dir> の下に RNEConverter フォルダを作り、
+ファイル名にもツール名（rneconverter_）を付ける（取り出した後もどのツールのものか分かるように）。
+
+  <log.dir>\\RNEConverter\\rneconverter_<PC名>_<YYYYMMDD>.log            … テキストログ。1 行ごとに [実行番号] が付く
+  <log.dir>\\RNEConverter\\runs\\<YYYYMM>\\rneconverter_<実行番号>.json  … 実行記録（runlog.py。履歴タブ・なぜなぜの材料）
+  <log.dir>\\RNEConverter\\runs\\rneconverter_index_<PC名>.jsonl         … 実行記録の一覧（1 実行 1 行）
+  以前の置き方（<log.dir> 直下・ツール名の無い名前）の記録も、履歴では読む。
   %LOCALAPPDATA%\\…\\logs\\crash.log                … Python ごと落ちた時の最後の手がかり（faulthandler）
 
 書込は専用スレッドで行う。保存先（共有フォルダ）が応答しなくても、処理や画面は止まらない。
@@ -79,7 +83,7 @@ logging.setLogRecordFactory(_factory)
 # ---------------- 設定 ----------------
 def read_log_config(app_root: Optional[Path], local_base: Path) -> Dict[str, Any]:
     """settings.json の log 節を読む（検証前の生の値。壊れていても既定で動く）。"""
-    from .config import expand_path
+    from .config import expand_path, log_folder
     raw: Dict[str, Any] = {}
     if app_root is not None:
         try:
@@ -89,7 +93,7 @@ def read_log_config(app_root: Optional[Path], local_base: Path) -> Dict[str, Any
             raw = {}
     d = str(raw.get("dir") or "").strip()
     local_logs = local_base / "logs"
-    target = Path(expand_path(d, app_root or Path("."), local_base)) if d else local_logs
+    target = Path(log_folder(expand_path(d, app_root or Path("."), local_base), local_base)) if d else local_logs
     try:
         keep = int(raw.get("keep_days", DEFAULT_KEEP_DAYS))
     except (TypeError, ValueError):
@@ -317,7 +321,10 @@ def setup_logging(log_dir: Path, name: str = APP_LOGGER, level: int = logging.IN
              sys.version.split()[0], sys.executable, host_name(), user_name())
     log.info("app_root=%s cwd=%s log_dir=%s keep_days=%d debug=%s", Path(__file__).resolve().parent.parent,
              os.getcwd(), cfg["dir"], cfg["keep_days"], cfg["debug"])
-    threading.Thread(target=cleanup_old, args=([cfg["dir"], log_dir], cfg["keep_days"]),
+    folders = [cfg["dir"], log_dir]
+    if Path(cfg["dir"]).name == "RNEConverter" and cfg["configured"]:
+        folders.append(Path(cfg["dir"]).parent)   # 以前の置き方（ツールのフォルダを作る前）の古い分も消す
+    threading.Thread(target=cleanup_old, args=(folders, cfg["keep_days"]),
                      name="log-cleanup", daemon=True).start()
     return log
 
