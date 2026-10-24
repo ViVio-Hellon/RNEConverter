@@ -164,8 +164,8 @@ class RunRecordTest(unittest.TestCase):
         self.assertTrue(list((self.logdir / "runs").glob("rneconverter_index_*.jsonl")))
         self.assertFalse(list((self.logdir / "runs").glob("index_*.jsonl")))
 
-    def test_old_names_and_old_place_are_still_read(self):
-        # 以前の置き方: <保存先>\runs\<月>\<実行番号>.json と index_<PC>.jsonl（ツールのフォルダ・名前なし）
+    def test_old_names_and_old_place_are_read_but_never_deleted(self):
+        # 前の置き方: <出力パス>\\runs\\<月>\\<実行番号>.json と index_<PC>.jsonl（ツールのフォルダ・名前なし）
         run_job(self.s, self.paths, ConsoleReporter())
         run_id = self.runs()[0]["run_id"]
         share = self.logdir.parent / "oldshare"
@@ -175,24 +175,41 @@ class RunRecordTest(unittest.TestCase):
         (new_runs / run_id[:6] / f"rneconverter_{run_id}.json").rename(old_runs / run_id[:6] / f"{run_id}.json")
         idx = next(new_runs.glob("rneconverter_index_*.jsonl"))
         idx.rename(old_runs / idx.name.replace("rneconverter_", ""))
-        target = share / "RNEConverter"                                # 今の保存先（ツールのフォルダ）
+        target = share / "rneconverter"                                # 今の場所（ツールのフォルダ）
         got = runlog.list_runs(target, self.paths.logs)["runs"]
         self.assertEqual([r["run_id"] for r in got], [run_id])
         self.assertEqual(runlog.load_run(run_id, target, self.paths.logs)["run_id"], run_id)
-        # 保持期間を過ぎたら、以前の名前の分も消す
-        from datetime import datetime, timedelta
-        n = runlog.prune_runs(share, datetime.now() + timedelta(days=1), got[0]["host"])
-        self.assertEqual(n, 1)
-        self.assertFalse(old_runs.exists())
+        # 古いものの片付けは今の場所だけ。保持日数を過ぎても、前の場所のログは消さない
+        with mock.patch.object(logsetup, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = datetime.now() + timedelta(days=400)
+            logsetup.cleanup_old([target, self.paths.logs], 1, host=got[0]["host"])
+        self.assertTrue((old_runs / run_id[:6] / f"{run_id}.json").is_file())
+        self.assertTrue(list(old_runs.glob("index_*.jsonl")))
+
+    def test_other_tools_files_are_left_alone(self):
+        share = self.logdir.parent / "allshare"
+        other = ["nippou/nippou_動作記録_PC1.log", "kanban/記録/202610/kanban_記録_PC1_20261024.jsonl",
+                 "記録_PC1_20200101.jsonl", "dbviewer_PC1_20200101.log"]
+        for rel in other:
+            (share / rel).parent.mkdir(parents=True, exist_ok=True)
+            (share / rel).write_text("x", encoding="utf-8")
+        target = share / "rneconverter"
+        target.mkdir()
+        old = (datetime.now() - timedelta(days=400)).strftime("%Y%m%d")
+        (target / f"rneconverter_{logsetup.host_name()}_{old}.log").write_text("x", encoding="utf-8")
+        self.assertEqual(logsetup.cleanup_old([target], 30), 1)        # 自分の古い分だけ消す
+        for rel in other:
+            self.assertTrue((share / rel).is_file(), rel)              # ほかのツールのファイルは消さない
+        self.assertEqual(runlog.list_runs(target, target)["runs"], [])   # ほかのツールの記録は読まない
 
     def test_log_folder_rule(self):
         from app.config import log_folder
         base = Path(self.tmp.name)
-        data = base / "home" / "RNEConverter"
-        self.assertEqual(log_folder(str(base / "share" / "logs"), data), str(base / "share" / "logs" / "RNEConverter"))
-        self.assertEqual(log_folder(str(base / "share" / "RNEConverter"), data), str(base / "share" / "RNEConverter"))
-        self.assertEqual(log_folder(str(data / "logs"), data), str(data / "logs"))   # データの場所の中はそのまま
-        self.assertEqual(log_folder("", data), "")
+        self.assertEqual(log_folder(str(base / "share")), str(base / "share" / "rneconverter"))
+        self.assertEqual(log_folder(str(base / "share" / "rneconverter")), str(base / "share" / "rneconverter"))
+        self.assertEqual(log_folder(""), "")
+        self.assertEqual(self.paths.logs.name, "rneconverter")         # この端末も logs\\rneconverter\\
+        self.assertEqual(self.paths.logs.parent.name, "logs")
 
     def test_record_and_index(self):
         rc = run_job(self.s, self.paths, ConsoleReporter())

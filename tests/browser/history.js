@@ -96,7 +96,7 @@ async function waitHealth(ms = 15000) {
     const logText = await page.textContent("#log");
     check("設定の変更内容がログに残る", /log\.keep_days: 90 → 30/.test(logText));
     await sleep(500);
-    const toolDir = path.join(newDir, "RNEConverter");
+    const toolDir = path.join(newDir, "rneconverter");
     const files = fs.existsSync(toolDir) ? fs.readdirSync(toolDir) : [];
     check("新しい保存先のツールのフォルダにログファイルができる", files.some((f) => /^rneconverter_.+_\d{8}\.log$/.test(f)), files.join(","));
     check("保存先の直下には置かない", !fs.readdirSync(newDir).some((f) => f.endsWith(".log")), fs.readdirSync(newDir).join(","));

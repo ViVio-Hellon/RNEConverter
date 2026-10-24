@@ -34,6 +34,7 @@ class AppPaths:
     """ユーザー別ローカル領域のフォルダ一式。"""
 
     SUBDIRS = ("runtime", "logs", "pycache", "cache", "work", "backup", "config")
+    TOOL_ID = "rneconverter"   # ログのフォルダ名・ファイル名の頭（ログの決まり: logs\<ツールID>\<ツールID>_…）
 
     def __init__(self, app_id: str, base: Path | None = None) -> None:
         self.app_id = app_id
@@ -41,7 +42,9 @@ class AppPaths:
             base = default_base(app_id)
         self.base = base
         self.runtime = base / "runtime"
-        self.logs = base / "logs"
+        self.logs_root = base / "logs"
+        self.logs = self.logs_root / self.TOOL_ID   # この端末のログ・実行記録（出力パスが届かない時もここ）
+        self.logs_legacy = self.logs_root            # 以前の置き場所（読むだけ。書かない・消さない）
         self.pycache = base / "pycache"
         self.cache = base / "cache"
         self.work = base / "work"
@@ -51,6 +54,7 @@ class AppPaths:
     def ensure(self) -> "AppPaths":
         for name in self.SUBDIRS:
             (self.base / name).mkdir(parents=True, exist_ok=True)
+        self.logs.mkdir(parents=True, exist_ok=True)
         return self
 
     def migrate_legacy(self) -> List[str]:

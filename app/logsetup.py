@@ -1,19 +1,21 @@
 """ログ（基盤仕様書 2.6）。後から追える・なぜなぜ分析に使える形で残す。
 
-置き場所は設定（settings.json の log.dir）で決める。既定は %LOCALAPPDATA%\\RNEConverter\\logs。
+置き場所は設定（settings.json の log.dir = ログの出力パス）で決める。既定は <データの場所>\\logs（その下の rneconverter に書く）。
 共有フォルダにすれば全 PC の記録を 1 か所で見られる（ファイル名に PC 名が入るので混ざらない）。
 
-共有のログフォルダには ほかのツールのログも置かれるので、<log.dir> の下に RNEConverter フォルダを作り、
-ファイル名にもツール名（rneconverter_）を付ける（取り出した後もどのツールのものか分かるように）。
+ログの決まり（日報複合ツールに合わせる）:
+- <出力パス>\\rneconverter\\ を作ってその中に書く（出力パスの直下には置かない）。ファイル名は rneconverter_ で始め、PC 名を入れる。
+- 出力パスが未設定・届かない時は、この端末の <データの場所>\\logs\\rneconverter\\ に同じ形で書く（ログが書けないことで止めない）。
+- 前の場所・前の名前のログは、移さない・消さない・もう書かない。履歴（読む・探す）では前の場所の自分の分も読む。
+- ほかのツールのファイル・フォルダは読まない・消さない。古いログを消すのは、このツールの、この端末の分だけ。
 
-  <log.dir>\\RNEConverter\\rneconverter_<PC名>_<YYYYMMDD>.log            … テキストログ。1 行ごとに [実行番号] が付く
-  <log.dir>\\RNEConverter\\runs\\<YYYYMM>\\rneconverter_<実行番号>.json  … 実行記録（runlog.py。履歴タブ・なぜなぜの材料）
-  <log.dir>\\RNEConverter\\runs\\rneconverter_index_<PC名>.jsonl         … 実行記録の一覧（1 実行 1 行）
-  以前の置き方（<log.dir> 直下・ツール名の無い名前）の記録も、履歴では読む。
-  %LOCALAPPDATA%\\…\\logs\\crash.log                … Python ごと落ちた時の最後の手がかり（faulthandler）
+  <出力パス>\\rneconverter\\rneconverter_<PC名>_<YYYYMMDD>.log            … テキストログ。1 行ごとに [実行番号] が付く
+  <出力パス>\\rneconverter\\runs\\<YYYYMM>\\rneconverter_<実行番号>.json  … 実行記録（実行番号に日時と PC 名が入る）
+  <出力パス>\\rneconverter\\runs\\rneconverter_index_<PC名>.jsonl         … 実行記録の一覧（1 実行 1 行）
+  <データの場所>\\logs\\rneconverter\\rneconverter_crash_<PC名>.log       … Python ごと落ちた時の最後の手がかり
 
 書込は専用スレッドで行う。保存先（共有フォルダ）が応答しなくても、処理や画面は止まらない。
-書けない間はこの PC（%LOCALAPPDATA%\\…\\logs）に書き、60 秒ごとに保存先へ戻れるか試す。
+書けない間はこの端末（<データの場所>\\logs\\rneconverter）に書き、60 秒ごとに保存先へ戻れるか試す。
 切り替えた時は両方のファイルにその旨を書くので、どこに何が残っているか後から分かる。
 ファイルは書くたびに開いて閉じる（開きっぱなしにしない。日付が変わると自然に新しいファイルになる）。
 """
@@ -92,8 +94,8 @@ def read_log_config(app_root: Optional[Path], local_base: Path) -> Dict[str, Any
         except Exception:  # noqa: BLE001
             raw = {}
     d = str(raw.get("dir") or "").strip()
-    local_logs = local_base / "logs"
-    target = Path(log_folder(expand_path(d, app_root or Path("."), local_base), local_base)) if d else local_logs
+    local_logs = local_base / "logs" / FILE_PREFIX   # この端末: logs\rneconverter\
+    target = Path(log_folder(expand_path(d, app_root or Path("."), local_base))) if d else local_logs
     try:
         keep = int(raw.get("keep_days", DEFAULT_KEEP_DAYS))
     except (TypeError, ValueError):
@@ -321,10 +323,8 @@ def setup_logging(log_dir: Path, name: str = APP_LOGGER, level: int = logging.IN
              sys.version.split()[0], sys.executable, host_name(), user_name())
     log.info("app_root=%s cwd=%s log_dir=%s keep_days=%d debug=%s", Path(__file__).resolve().parent.parent,
              os.getcwd(), cfg["dir"], cfg["keep_days"], cfg["debug"])
-    folders = [cfg["dir"], log_dir]
-    if Path(cfg["dir"]).name == "RNEConverter" and cfg["configured"]:
-        folders.append(Path(cfg["dir"]).parent)   # 以前の置き方（ツールのフォルダを作る前）の古い分も消す
-    threading.Thread(target=cleanup_old, args=(folders, cfg["keep_days"]),
+    # 古いログを消すのは、このツールの、この端末のものだけ。前の場所・前の名前のログは消さない（読むだけ）
+    threading.Thread(target=cleanup_old, args=([cfg["dir"], log_dir], cfg["keep_days"]),
                      name="log-cleanup", daemon=True).start()
     return log
 
@@ -332,7 +332,7 @@ def setup_logging(log_dir: Path, name: str = APP_LOGGER, level: int = logging.IN
 def apply_settings(app_root: Path, local_base: Path) -> Dict[str, Any]:
     """設定タブで保存された log 節を、起動したまま反映する。"""
     h = get_handler()
-    local = _state["local"] or (local_base / "logs")
+    local = _state["local"] or (local_base / "logs" / FILE_PREFIX)
     cfg = read_log_config(app_root, local_base)
     target = cfg["dir"] if cfg["configured"] else local
     root = logging.getLogger()
@@ -366,7 +366,7 @@ def _install_crash_hooks(log_dir: Path) -> None:
     threading.excepthook = thook
     if _state["crash"] is None:
         try:
-            f = open(log_dir / "crash.log", "a", encoding="utf-8")
+            f = open(log_dir / f"{FILE_PREFIX}_crash_{host_name()}.log", "a", encoding="utf-8")
             f.write(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} pid={os.getpid()} 起動（この下に何か出ていれば強制終了の跡）\n")
             f.flush()
             faulthandler.enable(file=f, all_threads=True)

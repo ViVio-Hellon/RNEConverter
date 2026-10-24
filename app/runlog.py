@@ -418,12 +418,22 @@ def save_record(rec: Dict[str, Any], target: Path, local: Path) -> Dict[str, Any
 
 
 def _folders(target: Path, local: Path) -> List[Path]:
-    out = [Path(target)]
-    if os.path.normcase(str(target)) != os.path.normcase(str(local)):
-        out.append(Path(local))
-    # 以前の置き方: ツールのフォルダ（RNEConverter）を作る前は、保存先の直下に runs があった
-    if Path(target).name == "RNEConverter":
-        out.append(Path(target).parent)
+    """読む場所: 今の場所（出力パス・この端末）と、前の場所（読むだけ。書かない・消さない）。"""
+    out: List[Path] = []
+    seen = set()
+
+    def add(p: Path) -> None:
+        key = os.path.normcase(os.path.abspath(str(p)))
+        if key not in seen:
+            seen.add(key)
+            out.append(Path(p))
+
+    add(Path(target))
+    add(Path(local))
+    for base in (Path(target), Path(local)):
+        if base.name == PREFIX.rstrip("_"):
+            add(base.parent)                    # ツールのフォルダを作る前（出力パス・logs の直下の runs）
+            add(base.parent / "RNEConverter")   # 2026-10-23 版のフォルダ名（Windows では同じフォルダ）
     return out
 
 

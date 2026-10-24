@@ -149,5 +149,7 @@ class DataHomeTest(unittest.TestCase):
                 paths = AppPaths("RNEConverter", Path(d) / "home" / "RNEConverter").ensure()
                 self.assertEqual(paths.migrate_legacy(), ["認証情報", "ログ・実行記録", "控え"][:2])
                 self.assertTrue((paths.config / "credentials.json").is_file())
-                self.assertTrue((paths.logs / "runs" / "202610" / "x.json").is_file())
+                # 以前のログは前の置き場所（logs の直下）へ写すだけ。今のログは logs\rneconverter\ に書く
+                self.assertTrue((paths.logs_legacy / "runs" / "202610" / "x.json").is_file())
+                self.assertEqual(paths.logs, paths.base / "logs" / "rneconverter")
                 self.assertEqual(paths.migrate_legacy(), [])          # 2 回目は何もしない

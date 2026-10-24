@@ -269,11 +269,11 @@ class WebServerTest(unittest.TestCase):
         text = "\n".join(l["line"] for l in s["log"])
         self.assertRegex(text, r"symnavi.dde_timeout_sec: .* → 200")
         self.assertIn("log.keep_days", text)
-        # 共有のログフォルダには、ツールのフォルダ（RNEConverter）を作ってその中に書く
-        self.assertEqual(s["logging"]["target"], str(new_dir / "RNEConverter"))
+        # ログの決まり: <出力パス>\rneconverter\ を作ってその中に書く
+        self.assertEqual(s["logging"]["target"], str(new_dir / "rneconverter"))
         self.assertIn("rneconverter_", s["logging"]["file"])
         logsetup.flush(5)
-        self.assertTrue(list((new_dir / "RNEConverter").glob("rneconverter_*.log")))
+        self.assertTrue(list((new_dir / "rneconverter").glob("rneconverter_*.log")))
         self.assertFalse(list(new_dir.glob("*.log")))                 # 保存先の直下には置かない
         # 範囲外は保存しない
         _, f = self.tab1.call("/api/settings")
