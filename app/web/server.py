@@ -7,7 +7,10 @@
              実行中にもう一度「実行」を押しても 409 で弾き、今の実行を見せる。
              設定は revision で守る。別のタブが先に保存していたら 409 にして上書きしない。
 【放置】      DB や共有フォルダの接続は持たない（実行のたびに開閉）。
-             画面からの問い合わせが idle_exit_minutes 来ず、実行もしていなければ自動で終わる。
+             画面をすべて閉じたら（画面が閉じる時に /api/bye で知らせる）、少し待って自動で終わる。
+             画面が開いたまま問い合わせが来ない時（ブラウザが裏のタブを眠らせた等）は、
+             idle_exit_minutes（既定 12 時間）待ってから終わる。PC のスリープ中は数えない
+             （復帰した時点から数え直す。復帰した瞬間に終わって、画面がつながらなくなるのを防ぐ）。
 【安全】      127.0.0.1 だけで待ち受ける。Host ヘッダーを確かめ、API には起動ごとの
              トークンを要求する（他のサイトのページからこのツールを操作させない）。
 """
@@ -58,7 +61,10 @@ class WebApp:
         self.last_seen = time.time()
         self.httpd: Optional[ThreadingHTTPServer] = None
         self.port = 0
-        self.idle_exit_sec = 30 * 60
+        self.idle_exit_sec = 12 * 60 * 60
+        self.tabs: Dict[str, float] = {}     # 開いている画面（タブ）→ 最後に問い合わせた時刻
+        self.closed_at: Optional[float] = None   # 最後の画面が閉じられた時刻（/api/bye）
+        self._last_tick: Optional[float] = None
         self.shutdown_reason = ""
         self.build = buildinfo.current()
 
@@ -362,17 +368,59 @@ class WebApp:
 
         threading.Thread(target=_stop, daemon=True).start()
 
+    # 画面がすべて閉じられてから終わるまでの猶予（再読み込み・同じ画面の開き直しはこの間につながる）
+    CLOSED_GRACE_SEC = 120
+    # 見張りの間隔。これより大きく時間が飛んだら、PC がスリープしていたとみなす
+    WATCH_SEC = 15
+    SLEEP_GAP_SEC = 90
+
+    def seen(self, tab: str = "") -> None:
+        """画面から問い合わせがあった（tab = 画面ごとの番号）。"""
+        now = time.time()
+        self.last_seen = now
+        if tab:
+            self.tabs[tab[:40]] = now
+            self.closed_at = None
+
+    def bye(self, tab: str) -> None:
+        """画面が閉じられた（pagehide）。全部閉じたら、猶予のあとに終わる。"""
+        self.tabs.pop(tab[:40], None)
+        if not self.tabs:
+            self.closed_at = time.time()
+            log.info("画面がすべて閉じられました。%d 秒たっても開かれなければ終了します", self.CLOSED_GRACE_SEC)
+
+    def idle_check(self, now: float) -> Optional[str]:
+        """終わる理由（終わらないなら None）。見張りから 1 回ずつ呼ぶ。"""
+        if self._last_tick is not None and now - self._last_tick > self.SLEEP_GAP_SEC:
+            # PC のスリープ（または長い停止）から戻った。止まっていた間は数えない
+            log.info("PC がスリープから戻ったとみられます（約 %d 分止まっていました）。画面からの問い合わせを待ち直します",
+                     int((now - self._last_tick) // 60))
+            self.last_seen = now
+            if self.closed_at is not None:
+                self.closed_at = now
+        self._last_tick = now
+        if self.state.running:
+            self.last_seen = now
+            return None
+        if self.closed_at is not None and not self.tabs and now - self.closed_at > self.CLOSED_GRACE_SEC \
+                and now - self.last_seen > self.CLOSED_GRACE_SEC:
+            return "closed"
+        if self.idle_exit_sec > 0 and now - self.last_seen > self.idle_exit_sec:
+            return "idle"
+        return None
+
     def idle_watch(self) -> None:
         while True:
-            time.sleep(15)
+            time.sleep(self.WATCH_SEC)
             if self.httpd is None:
                 return
-            if self.state.running:
-                self.last_seen = time.time()
-                continue
-            if self.idle_exit_sec > 0 and time.time() - self.last_seen > self.idle_exit_sec:
-                log.info("画面からの問い合わせが %d 分なかったため終了します", self.idle_exit_sec // 60)
-                self.request_shutdown("idle")
+            why = self.idle_check(time.time())
+            if why == "closed":
+                log.info("画面がすべて閉じられたため終了します")
+            elif why == "idle":
+                log.info("画面からの問い合わせが %d 分なかったため終了します（画面が開いたまま応答しない）", self.idle_exit_sec // 60)
+            if why:
+                self.request_shutdown(why)
                 return
 
 
@@ -428,7 +476,7 @@ def make_handler(app: WebApp):
             if api and not self._authorized():
                 self._json(403, {"error": "画面の有効期限が切れました。ページを再読み込みしてください。", "reload": True})
                 return False
-            app.last_seen = time.time()
+            app.seen(self.headers.get("X-Tab-Id") or "")
             return True
 
         # ----- GET -----
@@ -504,6 +552,18 @@ def make_handler(app: WebApp):
         # ----- POST -----
         def do_POST(self) -> None:  # noqa: N802
             u = urlparse(self.path)
+            if u.path == "/api/bye":
+                # 画面が閉じる時の知らせ（navigator.sendBeacon はヘッダーを付けられないので、トークンは本文で受ける）
+                if not self._host_ok():
+                    return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
+                try:
+                    data = self._body()
+                except ValueError as e:
+                    return self._json(400, {"error": str(e)})
+                if not secrets.compare_digest(str(data.get("token") or ""), app.token):
+                    return self._json(403, {"error": "token"})
+                app.bye(str(data.get("tab") or ""))
+                return self._json(200, {"ok": True})
             if not self._guard(api=True):
                 return
             try:
@@ -572,7 +632,7 @@ def _server_settings(app_root: Path) -> Dict[str, Any]:
     raw = config_store.load_raw_settings(app_root)
     sv = raw.get("server", {}) or {}
     return {"port": int(sv.get("port", DEFAULT_PORT)), "port_retry": int(sv.get("port_retry", 5)),
-            "idle_exit_minutes": int(sv.get("idle_exit_minutes", 30)), "open_browser": bool(sv.get("open_browser", True))}
+            "idle_exit_minutes": int(sv.get("idle_exit_minutes", 720)), "open_browser": bool(sv.get("open_browser", True))}
 
 
 # 127.0.0.1 への確認は**プロキシを通さない**。urllib は Windows のプロキシ設定に従い、

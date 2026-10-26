@@ -4,7 +4,7 @@
   "server": {
     "port": 8741,
     "port_retry": 5,
-    "idle_exit_minutes": 30,
+    "idle_exit_minutes": 720,
     "open_browser": true
   },
   "symnavi": {

@@ -669,7 +669,10 @@
     let delay = 4000;
     try {
       if (st.connFails > 0) {
-        const h = await fetch("/api/health", { cache: "no-store" }).then((x) => x.json());
+        let h;
+        try {
+          h = await fetch("/api/health", { cache: "no-store" }).then((x) => x.json());
+        } catch (e) { e.serverGone = true; throw e; }
         if (h.instance && h.instance !== INSTANCE) {
           if (!isDirty()) { location.reload(); return; }
           showBanner("ツールが再起動されました。保存していない設定の変更があります。内容を控えてから再読み込みしてください。", "err",
@@ -705,13 +708,31 @@
       if (e && e.reloadRequired) { pollTimer = setTimeout(poll, 10000); return; }
       st.connFails += 1;
       const conn = $("conn"); conn.className = "conn conn-bad"; conn.textContent = "切断";
-      showBanner("ツール（サーバー）に接続できません。終了したか、PC がスリープから戻った直後かもしれません。再接続を試みています…", "err",
-        [["今すぐ再接続", () => poll(true)]]);
+      if (e && e.serverGone && st.connFails >= 4) {
+        // しばらく試してもツールが応答しない = ツールが終わっている。画面からは起動できないので、起動のしかたを出す
+        showBanner("ツールが終了しています（PC の再起動・長いスリープ・画面を閉じた後など）。Start.vbs をもう一度ダブルクリックして起動してください。"
+          + "起動すれば、この画面は自動でつながります（新しく開いた画面を使っても構いません）。", "err",
+          [["今すぐ再接続", () => poll(true)]]);
+      } else {
+        showBanner("ツール（サーバー）に接続できません。PC がスリープから戻った直後かもしれません。再接続を試みています…", "err",
+          [["今すぐ再接続", () => poll(true)]]);
+      }
       delay = Math.min(30000, 2000 * st.connFails);
     }
     pollTimer = setTimeout(poll, immediate ? 300 : delay);
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(true); });
+  // スリープ・眠らせたタブから戻った時はすぐ問い合わせる（タイマーは止まっていたり遅れたりする）
+  window.addEventListener("focus", () => poll(true));
+  window.addEventListener("online", () => poll(true));
+  document.addEventListener("resume", () => poll(true));
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted) poll(true); });
+  // 画面を閉じた（または別のページへ移った）ことをツールに知らせる。全部閉じたら、ツールは少し待って終わる
+  window.addEventListener("pagehide", () => {
+    try {
+      navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: TAB_ID })], { type: "application/json" }));
+    } catch (_) { /* 知らせられなくても、ツールは長く待ってから終わる */ }
+  });
 
   // ---------------- フォルダ / ファイル選択 ----------------
   const picker = { kind: "dir", ext: "", onChoose: null, path: "" };

@@ -51,6 +51,70 @@ class Client:
                 return e.code, {"raw": raw}
 
 
+class IdleExitTest(unittest.TestCase):
+    """自動で終わる条件。スリープから戻った直後に終わらない・画面を閉じたら終わる・眠らせたタブでは長く待つ。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.app = web_server.WebApp(Path(self.tmp.name), AppPaths("RNEIdleTest", Path(self.tmp.name) / "l"), "RNEIdleTest")
+        self.app.idle_exit_sec = 30 * 60
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tick(self, now):
+        return self.app.idle_check(now)
+
+    def test_sleep_gap_is_not_counted(self):
+        t = 1_000_000.0
+        self.app.last_seen = t
+        self.assertIsNone(self.tick(t + 15))
+        # 2 時間スリープ。戻った直後は終わらず、そこから数え直す
+        woke = t + 2 * 3600
+        with self.assertLogs("rneconverter.web", "INFO") as cm:
+            self.assertIsNone(self.tick(woke))
+        self.assertTrue(any("スリープから戻った" in l for l in cm.output))
+        # 戻ってから画面の問い合わせが無ければ、15 秒ごとに見て 30 分を過ぎたところで終わる
+        k, why = 0, None
+        while why is None and k < 1000:
+            k += 1
+            why = self.tick(woke + 15 * k)
+        self.assertEqual(why, "idle")
+        self.assertGreater(15 * k, 30 * 60)
+        self.assertLess(15 * k, 31 * 60)
+
+    def test_closed_tabs_exit_after_grace(self):
+        t = 2_000_000.0
+        self.app.seen("tabA")
+        self.app.last_seen = t
+        self.app._last_tick = t
+        self.app.tabs["tabA"] = t
+        self.app.bye("tabA")
+        self.app.closed_at = t
+        self.assertIsNone(self.tick(t + 60))                        # 再読み込みの間は待つ
+        self.assertEqual(self.tick(t + 60 + 75), "closed")           # 2 分を過ぎたら終わる
+
+    def test_reload_reopens_before_grace(self):
+        t = 3_000_000.0
+        self.app._last_tick = t
+        self.app.bye("tabA")
+        self.app.closed_at = t
+        self.app.seen("tabB")                                        # 開き直した
+        self.app.last_seen = t + 5
+        self.assertIsNone(self.tick(t + 15))
+        self.assertIsNone(self.tick(t + 300))
+
+    def test_running_never_exits(self):
+        t = 4_000_000.0
+        self.app._last_tick = t
+        self.app.last_seen = t - 10 * 3600
+        self.app.state.running = True
+        try:
+            self.assertIsNone(self.tick(t + 15))
+        finally:
+            self.app.state.running = False
+
+
 class WebServerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -280,6 +344,14 @@ class WebServerTest(unittest.TestCase):
         f["log"]["keep_days"] = 0
         code, _ = self.tab1.call("/api/settings", body=f)
         self.assertEqual(code, 400)
+
+    def test_bye_needs_token_and_marks_closed(self):
+        app = self.holder["app"]
+        code, _ = self.tab1.call("/api/bye", body={"token": "wrong", "tab": "t1"}, token=False)
+        self.assertEqual(code, 403)
+        code, _ = self.tab1.call("/api/bye", body={"token": self.tab1.token, "tab": "t1"}, token=False)
+        self.assertEqual(code, 200)
+        self.assertIsNotNone(app.closed_at)
 
     def test_close_hidden_excel(self):
         from app.extract import winwatch
