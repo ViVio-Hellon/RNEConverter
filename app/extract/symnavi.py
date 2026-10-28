@@ -260,6 +260,8 @@ class SymNaviExtractor(Extractor):
         self._saved_enc: Optional[str] = None
         self._compare: Dict[str, object] = {}   # 「比べる」の時: 受け取り方ごとの (結果, 秒, 失敗の理由)
         self._api_jobs: Dict[str, Dict[str, object]] = {}   # 「拡張 API と比べる」の時: 出力名 → API の測定結果
+        self._api_tsv: Dict[str, Tuple[Path, int, int, Dict[str, object]]] = {}   # 「拡張 API」の時: 出力名 → (TSV, 行, 列, 結果)
+        self._api_failed: Dict[str, str] = {}   # 「拡張 API」で取り出せなかった出力名 → 理由（今の方式で取り出す）
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -835,7 +837,8 @@ class SymNaviExtractor(Extractor):
     def before_run(self, items: List[Tuple[str, Optional[Path]]], work_dir: Path) -> None:
         """受け取り方「拡張 API と比べる」: SymNavi の画面を起動する前に、全 RNE を拡張 API で実行して時間を測る。
         失敗しても今の方式の取り出しは続ける（出力は今の方式の方）。"""
-        if (self.cfg.receive or "") != "api_compare":
+        mode = self.cfg.receive or ""
+        if mode not in ("api", "api_compare"):
             return
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}"
         jobs = [{"tag": tag, "rne": str(p), "out": str(work_dir / f"{tag}_api_{stamp}.txt")}
@@ -847,7 +850,9 @@ class SymNaviExtractor(Extractor):
             res = naviapi.run_probe(self.cfg.exe, self.cfg.server, self.cred, jobs, work_dir, self.API_TIMEOUT_SEC,
                                     register=_register)
         except Exception as e:  # noqa: BLE001  測定の失敗で実行は止めない
-            log.warning("拡張 API で測れませんでした（今の方式で続けます）: %s", e)
+            log.warning("拡張 API で%sませんでした（今の方式で続けます）: %s", "取り出せ" if mode == "api" else "測れ", e)
+            for j in jobs:
+                self._api_failed[j["tag"]] = str(e)
             return
         steps = res.get("steps") or []
         login = next((s for s in steps if s.get("name") == "login"), {})   # type: ignore[union-attr]
@@ -857,9 +862,26 @@ class SymNaviExtractor(Extractor):
                     f"、エラー: {res.get('error')}" if res.get("error") else "")
         for j in jobs:
             job = dict((res.get("jobs") or {}).get(j["tag"]) or {})   # type: ignore[union-attr]
-            if job:
-                job["out"] = j["out"]
+            if not job:
+                self._api_failed[j["tag"]] = "拡張 API の結果がありません"
+                continue
+            job["out"] = j["out"]
+            if mode == "api_compare":
                 self._api_jobs[j["tag"]] = job
+                continue
+            # 拡張 API で取り出す: 列名を付け、数の書き方を xls と同じにした TSV にする。だめならこの RNE は今の方式で
+            tsv = work_dir / f"{j['tag']}_{stamp}_api.tsv"
+            try:
+                n_rows, n_cols = naviapi.build_tsv(job, tsv)
+                self._api_tsv[j["tag"]] = (tsv, n_rows, n_cols, job)
+            except (naviapi.NaviApiError, OSError, ValueError) as e:
+                self._api_failed[j["tag"]] = str(e)
+                log.warning("%s: 拡張 API の結果を使えません（今の方式で取り出します）: %s", j["tag"], e)
+            finally:
+                try:
+                    Path(j["out"]).unlink()
+                except OSError:
+                    pass
 
     # ---------- 続けて使う SymNavi ----------
     # この失敗の後は、同じ SymNavi を次の RNE にも使ってよい（SymNavi 自体は応答している）
@@ -917,6 +939,17 @@ class SymNaviExtractor(Extractor):
         if not rne_path.exists():
             raise ExtractError(f"RNE ファイルがありません: {rne_path}", "RNE-001")
         report = progress or (lambda frac, text: None)
+        got = self._api_tsv.pop(tag, None)
+        if got is not None:
+            tsv, n_rows, n_cols, job = got
+            sec = job.get("sec") or {}
+            log.info("抽出の内訳 %s: 拡張 API（画面なし） %s / 合計 %s 秒（%d 行 × %d 列）", tag,
+                     " / ".join(f"{k} {v} 秒" for k, v in sec.items() if k != "total"),   # type: ignore[union-attr]
+                     sec.get("total"), n_rows, n_cols)   # type: ignore[union-attr]
+            report(1.0, f"拡張 API で取り出しました（{n_rows:,} 行 × {n_cols} 列）")
+            return tsv
+        if tag in self._api_failed:
+            log.warning("%s: 拡張 API で取り出せなかったため、SymNavi の画面で取り出します（%s）", tag, self._api_failed.pop(tag))
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}_{os.getpid()}"
         work_dir.mkdir(parents=True, exist_ok=True)
         # SymNavi に保存させるフォルダは %LOCALAPPDATA% の外（既定は <データの場所>\work）。

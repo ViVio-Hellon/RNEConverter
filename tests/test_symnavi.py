@@ -576,9 +576,61 @@ class ApiCompareTest(SymNaviExtractTest):
         self.assertTrue(any("拡張 API で測れませんでした" in l for l in cm.output))
 
     def test_other_modes_do_not_probe(self):
-        ex = SymNaviExtractor(SymNaviConfig(dde_client="python"), {"id": "u", "pass": "p"}, FakeRunner([]))
-        with mock.patch.object(symnavi.naviapi, "run_probe", side_effect=AssertionError("呼ばれた")):
+        called = []
+        for receive in ("file", "clipboard", "compare"):
+            ex = SymNaviExtractor(SymNaviConfig(dde_client="python", receive=receive), {"id": "u", "pass": "p"}, FakeRunner([]))
+            with mock.patch.object(symnavi.naviapi, "run_probe", lambda *a, **k: called.append(1) or {}):
+                ex.before_run([("SIKAHIKI", self.rne)], self.work)
+        self.assertEqual(called, [])
+
+
+class ApiReceiveTest(SymNaviExtractTest):
+    """受け取り方「拡張 API」: 全 RNE を API で取り出し、SymNavi の画面は起動しない。だめな RNE だけ画面で取り出す。"""
+
+    COLS = [{"what": "cp", "kind": 1, "i": 0, "name": "ﾛｯﾄ番号"}, {"what": "di", "kind": 3, "i": 0, "name": "条件"},
+            {"what": "di", "kind": 4, "i": 0, "name": "数量"}, {"what": "di", "kind": 4, "i": 1, "name": "板厚"}]
+
+    def probe_with(self, jobs_out):
+        def probe(exe, server, cred, jobs, work, timeout, **kw):
+            res = {"ok": True, "seconds": 2.0, "steps": [], "jobs": {}}
+            for j in jobs:
+                spec = jobs_out[j["tag"]]
+                Path(j["out"]).write_text(spec["text"], encoding="utf-8")
+                res["jobs"][j["tag"]] = {"ok": True, "sec": {"open": 0.2, "total": 1.0}, "fields": 3,
+                                         "records": spec.get("records", spec["text"].count("\n")), "cols": spec.get("cols", self.COLS)}
+            return res
+        return probe
+
+    def test_api_rows_become_tsv_without_symnavi(self):
+        starts = []
+        ex = SymNaviExtractor(SymNaviConfig(dde_client="python", receive="api"), {"id": "u", "pass": "p"}, FakeRunner([]))
+        probe = self.probe_with({"SIKAHIKI": {"text": "L1\t35.000\t1220.00\n0012\t0.0\t1,234.50\n"}})
+        with mock.patch.object(symnavi.naviapi, "run_probe", probe), \
+             mock.patch.object(SymNaviExtractor, "_start", lambda s: starts.append(1)):
             ex.before_run([("SIKAHIKI", self.rne)], self.work)
+            tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+            ex.close_session()
+        self.assertEqual(tsv.read_text(encoding="utf-8").splitlines(),
+                         ["ﾛｯﾄ番号\t数量\t板厚", "L1\t35\t1220", "0012\t0\t1234.5"])   # 種類 3 は列ではない・数は xls と同じ形
+        self.assertEqual(starts, [])                                                       # SymNavi の画面は起動しない
+        self.assertFalse(list(self.work.glob("*_api_*.txt")))
+
+    def test_bad_api_result_falls_back_to_screen_for_that_rne(self):
+        fake = FakeDde(DirectDdeTest.text_writer)
+        ex = SymNaviExtractor(SymNaviConfig(dde_client="python", receive="api"), {"id": "u", "pass": "p"}, FakeRunner([]))
+        ex.dde_factory = lambda: fake
+        probe = self.probe_with({"SIKAHIKI": {"text": "L1\t1\t2\n", "cols": self.COLS[:2]},       # 列名が足りない
+                                 "SIKALOT": {"text": "L1\t1\t2\n", "records": 5}})              # 行数が合わない
+        with mock.patch.object(symnavi.naviapi, "run_probe", probe), self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            ex.before_run([("SIKAHIKI", self.rne), ("SIKALOT", self.rne)], self.work)
+            a = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+            b = ex.extract(self.rne, "SIKALOT", self.work, progress=lambda f, t: None)
+            ex.close_session()
+        for t in (a, b):
+            self.assertEqual(t.read_text(encoding="utf-8").splitlines()[0], "ﾛｯﾄ番号\t数量")   # 画面の方式の結果
+        self.assertTrue(any("列名を決められません" in l for l in cm.output))
+        self.assertTrue(any("行数が合いません" in l for l in cm.output))
+        self.assertTrue(any("SymNavi の画面で取り出します" in l for l in cm.output))
 
 
 class XlsReaderTest(unittest.TestCase):

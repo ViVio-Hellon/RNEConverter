@@ -157,7 +157,8 @@ def norm_number(v: str) -> str:
     import re
     global _DEC
     if _DEC is None:
-        _DEC = re.compile(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?")
+        # 先頭が 0 の数字の並び（コード・番号。例 0012、001.50）は数ではないので変えない
+        _DEC = re.compile(r"-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?")
     t = v.strip()
     if not t or not _DEC.fullmatch(t):
         return v
@@ -219,3 +220,37 @@ def layout_text(tag: str, job: Dict[str, object], dde_cols: List[str]) -> str:
     hit = [c for c in dde_cols if c in names]
     return (f"拡張 API の列の情報 {tag}: {len(lay)} 件・今の列名 {len(dde_cols)} 個のうち {len(hit)} 個が見つかる。"
             f"中身: {' | '.join(lay)[:1500]}")
+
+
+def header_of(job: Dict[str, object]) -> List[str]:
+    """API の行の列名。実機の 4 本では、管理ポイント（種類 1）の後にデータ項目（種類 4）が、行の列と同じ順に並んだ。
+    種類 3 のデータ項目は列ではなかった（2026-10-28）。"""
+    cols = [c for c in (job.get("cols") or []) if isinstance(c, dict)]   # type: ignore[union-attr]
+    cps = [str(c.get("name") or "") for c in cols if c.get("what") == "cp" and int(c.get("kind", -1)) == 1]
+    dis = [str(c.get("name") or "") for c in cols if c.get("what") == "di" and int(c.get("kind", -1)) == 4]
+    return cps + dis
+
+
+def build_tsv(job: Dict[str, object], dst: Path) -> Tuple[int, int]:
+    """API の結果を、今の方式と同じ形の TSV（UTF-8、1 行目が列名、数は xls と同じ書き方）にする。
+    列名の数・行数が合わなければ NaviApiError（その RNE は今の方式で取り出し直す）。"""
+    if not job.get("ok"):
+        raise NaviApiError(f"拡張 API で取り出せませんでした: {job.get('error')}")
+    fields = int(job.get("fields") or 0)
+    header = header_of(job)
+    if fields <= 0 or len(header) != fields or not all(header):
+        raise NaviApiError(f"列名を決められません（列 {fields} 個、名前 {len(header)} 個）")
+    lines = [l for l in Path(str(job.get("out"))).read_text(encoding="utf-8").split("\n")]
+    if lines and lines[-1] == "":
+        lines.pop()
+    want = int(job.get("records") or -1)
+    if want >= 0 and len(lines) != want:
+        raise NaviApiError(f"行数が合いません（件数 {want:,}、読めた行 {len(lines):,}）")
+    with open(dst, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\t".join(h.replace("\t", " ") for h in header) + "\n")
+        for n, line in enumerate(lines, 1):
+            cells = line.split("\t")
+            if len(cells) != fields:
+                raise NaviApiError(f"{n} 行目の列の数が {len(cells)} 個です（{fields} 個のはず）")
+            f.write("\t".join(norm_number(c.replace("\\r", " ").replace("\\n", " ")) for c in cells) + "\n")
+    return len(lines), fields

@@ -214,8 +214,8 @@
         <select id="f-save_format" data-k="symnavi.save_format"><option value="BIFF">Excel 97-2003（通常。旧 VBA と同じ。ツールが直接読む）</option><option value="TXT">タブ区切りテキスト</option><option value="CSV">CSV</option></select>
         <p class="hint">SymNavi は指定によらず Excel 97-2003 で保存することがあります。ツールはファイルの中身を見て読み方を決めます。</p></div>
       <div class="field"><label for="f-receive">SymNavi からの結果の受け取り方（連携方式「直接」の時）</label>
-        <select id="f-receive" data-k="symnavi.receive"><option value="file">ファイル（Excel 97-2003 に保存させて読む。通常）</option><option value="clipboard">クリップボード（[Copy()]。実機ではファイルより遅く、数字の書式も変わった）</option><option value="compare">比べる（両方で取り、時間と中身の違いをログに残す。出力はファイルの方）</option><option value="api_compare">拡張 API と比べる（試験。先に拡張 API で全 RNE を測り、今の方式と時間・値を比べる。出力は今の方式）</option></select>
-        <p class="hint">通常は「ファイル」のままにしてください。実機で比べた結果（2026-10-22）、クリップボードは大きい RNE で遅く（15,298 行 × 46 列: ファイル 19 秒 / クリップボード 33 秒）、数字が表示用の書式（35 → 35.000）になりました。「比べる」は SymNavi や RNE を変えた時の確かめ用です（いつもより時間がかかります）。</p></div>
+        <select id="f-receive" data-k="symnavi.receive"><option value="api">拡張 API（速い。SymNavi の画面を使わない。取り出せない RNE だけ画面で取り出す）</option><option value="file">ファイル（SymNavi の画面で Excel 97-2003 に保存させて読む。旧 VBA と同じ）</option><option value="clipboard">クリップボード（[Copy()]。実機ではファイルより遅く、数字の書式も変わった）</option><option value="compare">比べる（両方で取り、時間と中身の違いをログに残す。出力はファイルの方）</option><option value="api_compare">拡張 API と比べる（試験。先に拡張 API で全 RNE を測り、今の方式と時間・値を比べる。出力は今の方式）</option></select>
+        <p class="hint">実機で比べた結果（2026-10-28）、拡張 API は 4 本で約 16 秒（画面の方式は約 49 秒）、値は数の書き方をそろえると同じでした。拡張 API で取り出せなかった RNE は、自動で画面の方式で取り出します。クリップボードについて（2026-10-22）: クリップボードは大きい RNE で遅く（15,298 行 × 46 列: ファイル 19 秒 / クリップボード 33 秒）、数字が表示用の書式（35 → 35.000）になりました。「比べる」は SymNavi や RNE を変えた時の確かめ用です（いつもより時間がかかります）。</p></div>
       <div class="checks-inline">
         <label><input type="checkbox" data-k="symnavi.reuse_session"> SymNavi を 1 回だけ起動して、すべての RNE を続けて処理する（通常。オフ = RNE ごとに起動し直す）</label>
       </div>

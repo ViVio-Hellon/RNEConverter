@@ -188,6 +188,7 @@ public static class NaviApi {
       # Column names (records have none). The meaning of the first argument (layout position) is not documented,
       # so try 0..7 and record what each returns
       $layout = @()
+      $cols = @()
       for ($kind = 0; $kind -le 7; $kind++) {
         $nc = 0; [NaviApi]::NaviGetControlPointNumber($doc, [ref]$rc, $kind, [ref]$nc)
         if ($rc -eq 0 -and $nc -gt 0) {
@@ -196,6 +197,7 @@ public static class NaviApi {
             if ($rc -ne 0 -or $cp -eq [IntPtr]::Zero) { $layout += "cp kind=$kind i=$i rc=$rc"; break }
             $r1 = 0; $n0 = [NaviApi]::NameCP($cp, 0, [ref]$r1); $r2 = 0; $n1 = [NaviApi]::NameCP($cp, 1, [ref]$r2)
             $layout += "cp kind=$kind i=$i name0=$n0 name1=$n1"
+            $cols += [ordered]@{ what = "cp"; kind = $kind; i = $i; name = $n0 }
           }
         }
         $nd = 0; [NaviApi]::NaviGetDataItemNumber($doc, [ref]$rc, $kind, [ref]$nd)
@@ -205,10 +207,12 @@ public static class NaviApi {
             if ($rc -ne 0 -or $di -eq [IntPtr]::Zero) { $layout += "di kind=$kind i=$i rc=$rc"; break }
             $r1 = 0; $n0 = [NaviApi]::NameDI($di, [ref]$r1)
             $layout += "di kind=$kind i=$i name=$n0"
+            $cols += [ordered]@{ what = "di"; kind = $kind; i = $i; name = $n0 }
           }
         }
       }
       $job.layout = $layout
+      $job.cols = $cols
       Step "layout" $tag 0 "items=$($layout.Count)"
     } catch {
       $job.error = "$($_.Exception.Message) ($script:lastErr)"
