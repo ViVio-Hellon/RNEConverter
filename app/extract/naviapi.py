@@ -68,7 +68,7 @@ def run_probe(symnavi_exe: str, server: str, cred: Dict[str, str], jobs: List[Di
                 "RNE_NAVI_ID": cred.get("id", ""), "RNE_NAVI_PASS": cred.get("pass", ""), "RNE_NAVI_SERVER": server,
                 "RNE_NAVI_JOBS": str(jobs_file), "RNE_NAVI_RESULT": str(result_file)})
     cmd = [str(ps), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", _bootstrap()]
-    log.info("拡張 API の測定を始めます: %s（%d 本、32 bit PowerShell、DLL %s）", ps, len(jobs), dll)
+    log.info("拡張 API を呼びます: %s（%d 本、32 bit PowerShell、DLL %s）", ps, len(jobs), dll)
     t0 = time.time()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

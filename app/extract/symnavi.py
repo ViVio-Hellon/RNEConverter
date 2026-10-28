@@ -856,8 +856,9 @@ class SymNaviExtractor(Extractor):
             return
         steps = res.get("steps") or []
         login = next((s for s in steps if s.get("name") == "login"), {})   # type: ignore[union-attr]
-        log.warning("拡張 API の測定: 全体 %s 秒、ログイン %s 秒（rc=%s %s）、データベース接続 %s、PowerShell %s・%d bit・%s%s",
-                    res.get("seconds"), login.get("sec"), login.get("rc"), login.get("err") or "", res.get("connect") or "-",
+        log.log(logging.WARNING if mode == "api_compare" or res.get("error") else logging.INFO,
+                 "拡張 API の%s: 全体 %s 秒、ログイン %s 秒（rc=%s %s）、データベース接続 %s、PowerShell %s・%d bit・%s%s",
+                    "測定" if mode == "api_compare" else "取り出し", res.get("seconds"), login.get("sec"), login.get("rc"), login.get("err") or "", res.get("connect") or "-",
                     res.get("ps_version"), int(res.get("ptr_size") or 0) * 8, res.get("language_mode"),
                     f"、エラー: {res.get('error')}" if res.get("error") else "")
         for j in jobs:

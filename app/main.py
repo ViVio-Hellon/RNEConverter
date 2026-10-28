@@ -91,7 +91,7 @@ def extract_rne(s: Settings, entry, extractor: Extractor, paths: AppPaths, repor
 
     scope_frac = {"extract": 0.0}
     reporter.item(entry.output, "running", "抽出中")
-    reporter.stage(f"{entry.output}: SymNavi から抽出中")
+    reporter.stage(f"{entry.output}: 取り出し中")
     scope.update("extract", 0.0, "開始")
     tsv = extractor.extract(rne_path, entry.output, paths.work, progress=ext_progress)
 
