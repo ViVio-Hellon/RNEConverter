@@ -136,3 +136,68 @@ SymNavi は起動 0.5〜1 秒で「Navigator クライアント」という題�
 - クリップボードは、大きい表ほどファイルより遅い（`[Copy()]` の返事に 16 秒、クリップボードに載るまでさらに 17 秒）。値は表示用の書式（`35` → `35.000`、`1220` → `1220.00`、`0` → `0.0`）で、xls（＝旧 VBA の accdb と同じ値）と違う。→ **使わない**。
 - `[Save("….csv","CSV")]`（空白なし）でも中身は xls。**保存の形式の指定は効かない**（書き方の問題ではない）。SymNavi の保存は常に Excel 97-2003。
 - 結論: 受け取りは今の「ファイル（xls）」が最も速く、値も正しい。残りの時間は SymNavi の問い合わせ（開く）と xls の書き出しで、ツールからは短くできない。既定は file のまま。
+
+## 12. 画面（DDE）を使わずに取り出す仕組み（2026-10-28、利用者提供の NAVICL.zip）
+
+`C:\NAVICL` 一式（bin と Rtl）を読み直した。製品のファイルはリポジトリに入れていない。外から問い合わせを動かせる仕組みが 2 つある。
+
+### 12-1. スクリプトバッチ `bin\rn_script.exe`（Navigator Script Executable）
+
+画面を出さずにスクリプト（問い合わせファイルを並べたもの）を実行するコンソールのプログラム。使い方（`KVR43.MSG` より）:
+
+```
+rn_script [a|o|s] [-b|-c <番号>] [-u <user>/<pass>[/<server>]] <スクリプトファイル> <ログフォルダ>
+  a = 全ブロック、o = 指定のブロック（定義ファイル）だけ、s = 指定から後
+  ログ: <ログフォルダ>\rn_script_<…>.log、エラーは KVR43xxxE（例 KVR43123E ログオンできませんでした、KVR43072E 結果件数が０件）
+```
+
+スクリプトファイル（`.rnsc`、XML）の形は `ScriptLibrary_9400.dll` の読み込み処理から次のとおり（要素か属性かは関数の型、値は比較している文字列から）:
+
+```xml
+<NaviScript version="1.0">                       <!-- version は読むだけ（比べない） -->
+  <operation_block block_index="1">
+    <BI_content content_index="1" content_type="RNE" exec_ignore="OFF" exec_error="CONTINUE" exec_empty="OFF">
+      <src_filename>C:\…\【生産】引当仕掛.RNE</src_filename>
+      <batch_exec result_output="ON" output_type="XLS">
+        <out_filename>C:\…\work\SIKAHIKI.xls</out_filename>
+      </batch_exec>
+    </BI_content>
+    <!-- RNE ごとに BI_content を並べる（1 回のログインで全部） -->
+  </operation_block>
+</NaviScript>
+```
+
+- `content_type`: `RNE`（問い合わせファイル）/ `RNEC`（データ登録）/ `RNET`（テーブル出力）/ `RNEA`（イベントアナライザ）/ `RNEM` / `RNEV`。
+- `output_type`: `CSV` `TXT` `XLS` `XML` `FTXT` `HTML` `SYLK` `WK3`。入切は `ON` / `OFF`。`exec_error` は `CONTINUE` / `STOP`。
+- ヘルプ（スクリプティング機能・［結果出力］タブ）: 問い合わせごとに「問い合わせ結果をファイルへ保存する」（ファイル名・種類）を指定できる。画面のスクリプト機能と同じ定義を、コマンドで実行するもの。
+- 利点: SymNavi の画面・DDE・小窓の扱いが要らない。exe なので Python の subprocess から呼べる（32 / 64 bit の問題が無い）。1 回のログインで全 RNE を実行できる。
+- 未確認（実機で試す必要）: 一般利用者で実行できるか（KVR43146E「エキスパートユーザではありません」の対象か）、画面が本当に出ないか、出力の値（`XLS` なら今と同じ値の見込み、`CSV`/`TXT` は表示用の書式の可能性）、速さ。
+
+### 12-2. 拡張 API `Rtl\SymNaviA.dll`（Navigator Extended API）
+
+C 言語・Visual Basic（Declare）向けの関数 53 個。`__stdcall`、多くは第 2 引数が `int* 結果`（0 = 成功）、文字の結果は BSTR で返す（VB 向け）。主な流れ:
+
+| 関数 | 引数（逆アセンブルから） | 中で呼ぶもの |
+|---|---|---|
+| `NaviOpenSession` | (int* 結果, 文字列, 文字列, 文字列) | `CSymNaviSession::Open(1, 2, 3, "")`（ID・パスワード・サーバの見込み） |
+| `NaviOpenCatalog` | (int* 結果, RNE のパス) → 文書の番号 | `CSymNaviDoc::LoadDocument` |
+| `NaviExecuteCatalog` | (文書, int* 結果, int*, int, ?) | `CSymNaviDoc::Execute(int*, int)` |
+| `NaviGetRecordNumber` / `NaviGetFieldNumber` | (文書, int* 結果, int* 件数) | 行数・列数 |
+| `NaviGetRecordData` | (文書, int* 結果, 行, ?, BSTR* 値) | `GetRecordData(int, int)` |
+| `NaviSaveData` | （未解析） | `CSymNaviDoc::SaveData(path, 9 個の数値)`＝SymNavi.exe の［保存］と同じ関数 |
+| `NaviCloseCatalog` / `NaviCloseSession` / `NaviGetErrorCode` / `NaviGetErrorMessage` | | |
+
+- 32 bit の DLL（i386）。64 bit の Python（Microsoft Store 版）からは読み込めない。使うなら 32 bit のプロセス（Windows 標準の 32 bit PowerShell の Add-Type など）を間に挟む必要がある。bin の DLL（KVR_A_9400.dll ほか）にも依存する。
+- 説明書（API リファレンス）は一式の中に無い。引数の意味の一部は推測。
+
+### 12-3. ほかの部品（使えない）
+
+`SymNaviT.ocx`（ツール）・`SymNaviV.ocx`（管理ポイント設定）・`SymnaviW.ocx` / `SymnaviC.exe`（ファイルからの取り込み）・`kvrwbcpapi_9400.dll`（管理ポイント登録 `NaviCPImport`）は、設定・取り込み・管理用で、問い合わせ結果の取り出しには使えない。
+
+### 12-4. 速さの見込み
+
+実機のログ（11 章）では、SIKALOT は「開く」が 6.9 秒で返った時点で、SymNavi の小窓は「データの読み込み中…（3,468 件完了）10%」だった。残りは保存（xls 19〜23 秒）・コピー（33 秒）の間に読み込まれていた。xls・CSV・クリップボードのどれでも同じくらいかかったので、時間の大半は**サーバからデータを受け取る時間**とみられる。スクリプトバッチや API に変えても、この時間はほぼ変わらない見込み。変わるのは、画面・DDE・小窓を扱わなくてよくなること（止まりにくさ）と、起動・ログインの数秒。
+
+### 12-5. 次の一歩（提案）
+
+スクリプトバッチ（12-1）を、取り出し方式の選択肢として足す（既定は今の DDE のまま）。ツールが `.rnsc` を作り、`rn_script.exe a -u … <rnsc> <ログフォルダ>` を実行し、RNE ごとの xls を今の読み取りで読む。失敗したら今の方式でやり直す。実機で 1 回動かし、画面が出ないこと・値が今と同じこと・時間を記録してから既定にするか決める。
