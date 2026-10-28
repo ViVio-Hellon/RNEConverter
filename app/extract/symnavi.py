@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..config import CscriptConfig, SymNaviConfig
-from . import clipboard, dde, winwatch
+from . import clipboard, dde, naviapi, winwatch
 from ..transform import xls_reader
 
 log = logging.getLogger(__name__)
@@ -224,6 +224,9 @@ class Extractor:
     def close_session(self) -> None:
         """続けて使っている相手（SymNavi）があれば閉じる。実行の最後に必ず呼ぶ。"""
 
+    def before_run(self, items: List[Tuple[str, Optional[Path]]], work_dir: Path) -> None:
+        """実行の最初に 1 回（取り出しの前）。items = [(出力名, RNE のパス)]。"""
+
 
 class _Session:
     """1 回の実行の間、続けて使う SymNavi（プロセス・小窓の見張り・DDE の会話）。"""
@@ -256,6 +259,7 @@ class SymNaviExtractor(Extractor):
         self._marks: List[Tuple[str, float]] = []
         self._saved_enc: Optional[str] = None
         self._compare: Dict[str, object] = {}   # 「比べる」の時: 受け取り方ごとの (結果, 秒, 失敗の理由)
+        self._api_jobs: Dict[str, Dict[str, object]] = {}   # 「拡張 API と比べる」の時: 出力名 → API の測定結果
 
     def _command_line(self) -> str:
         # 旧 VBA: MYEXE & " " & "-d -u" & """ID"",""PASS"",""SRV"""  → -u の直後に引用符付きの 3 値
@@ -825,6 +829,38 @@ class SymNaviExtractor(Extractor):
         dialog["text"] = text
         report(None, text)
 
+    # ---------- 拡張 API と比べる（試験） ----------
+    API_TIMEOUT_SEC = 900
+
+    def before_run(self, items: List[Tuple[str, Optional[Path]]], work_dir: Path) -> None:
+        """受け取り方「拡張 API と比べる」: SymNavi の画面を起動する前に、全 RNE を拡張 API で実行して時間を測る。
+        失敗しても今の方式の取り出しは続ける（出力は今の方式の方）。"""
+        if (self.cfg.receive or "") != "api_compare":
+            return
+        stamp = f"{datetime.now():%Y%m%dT%H%M%S}"
+        jobs = [{"tag": tag, "rne": str(p), "out": str(work_dir / f"{tag}_api_{stamp}.txt")}
+                for tag, p in items if p is not None and Path(p).exists()]
+        if not jobs:
+            return
+        try:
+            work_dir.mkdir(parents=True, exist_ok=True)
+            res = naviapi.run_probe(self.cfg.exe, self.cfg.server, self.cred, jobs, work_dir, self.API_TIMEOUT_SEC,
+                                    register=_register)
+        except Exception as e:  # noqa: BLE001  測定の失敗で実行は止めない
+            log.warning("拡張 API で測れませんでした（今の方式で続けます）: %s", e)
+            return
+        steps = res.get("steps") or []
+        login = next((s for s in steps if s.get("name") == "login"), {})   # type: ignore[union-attr]
+        log.warning("拡張 API の測定: 全体 %s 秒、ログイン %s 秒（rc=%s %s）、PowerShell %s・%d bit・%s%s",
+                    res.get("seconds"), login.get("sec"), login.get("rc"), login.get("err") or "",
+                    res.get("ps_version"), int(res.get("ptr_size") or 0) * 8, res.get("language_mode"),
+                    f"、エラー: {res.get('error')}" if res.get("error") else "")
+        for j in jobs:
+            job = dict((res.get("jobs") or {}).get(j["tag"]) or {})   # type: ignore[union-attr]
+            if job:
+                job["out"] = j["out"]
+                self._api_jobs[j["tag"]] = job
+
     # ---------- 続けて使う SymNavi ----------
     # この失敗の後は、同じ SymNavi を次の RNE にも使ってよい（SymNavi 自体は応答している）
     KEEP_SESSION_CODES = ("RNE-001", "SYM-006", "XLS-001", "TSV-001")
@@ -1003,6 +1039,16 @@ class SymNaviExtractor(Extractor):
                 log.info("テキストから TSV へ: %d 行 × %d 列", n_rows, n_cols)
             self._mark("読込（TSV へ）")
             self._log_marks(tag)
+            job = self._api_jobs.pop(tag, None)
+            if job is not None:
+                try:
+                    log.warning("%s", naviapi.compare_text(tag, job, tsv, self._marks[-1][1] - self._marks[0][1]))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("拡張 API と比べられませんでした: %s", e)
+                try:
+                    Path(str(job.get("out"))).unlink()
+                except OSError:
+                    pass
             if self._compare:
                 self._log_compare(tag, tsv, out)
             report(1.0, "抽出完了")

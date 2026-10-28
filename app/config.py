@@ -239,8 +239,8 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
         errors.append(f"log.keep_days が数値ではありません: {s.log.keep_days}")
     if s.symnavi.save_format.upper() not in ("TXT", "CSV", "BIFF"):
         errors.append(f"symnavi.save_format が不正です: {s.symnavi.save_format}（TXT / CSV / BIFF）")
-    if s.symnavi.receive not in ("file", "clipboard", "compare"):
-        errors.append(f"symnavi.receive が不正です: {s.symnavi.receive}（file / clipboard / compare）")
+    if s.symnavi.receive not in ("file", "clipboard", "compare", "api_compare"):
+        errors.append(f"symnavi.receive が不正です: {s.symnavi.receive}（file / clipboard / compare / api_compare）")
     if s.symnavi.dde_client not in ("python", "excel"):
         errors.append(f"symnavi.dde_client が不正です: {s.symnavi.dde_client}（python / excel）")
     if s.extract.mode not in ("symnavi", "tsv_dir"):

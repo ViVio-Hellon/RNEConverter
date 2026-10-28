@@ -274,6 +274,19 @@ def _run_job_body(s: Settings, paths: AppPaths, reporter: Reporter, only, mode_o
         rec.note_error("RNE 一覧", msg, "CFG-001")
     for entry in targets:
         reporter.item(entry.output, "waiting", entry.rne)
+    try:
+        from .web.checks import resolve_rne
+        items = []
+        for e in targets:
+            try:
+                items.append((e.output, resolve_rne(Path(s.extract.rne_dir), e.rne)))
+            except Exception:  # noqa: BLE001
+                items.append((e.output, None))
+        if getattr(getattr(extractor, "cfg", None), "receive", "") == "api_compare":
+            reporter.stage("拡張 API で測っています（試験。終わったら今の方式で取り出します）")
+        extractor.before_run(items, paths.work)
+    except Exception:  # noqa: BLE001  試験の測定で実行は止めない
+        log.warning("実行前の準備でエラー（続けます）", exc_info=True)
     lock = threading.Lock()
 
     def failed(entry, e: BaseException, t_start: float) -> None:

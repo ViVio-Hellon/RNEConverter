@@ -194,10 +194,22 @@ C 言語・Visual Basic（Declare）向けの関数 53 個。`__stdcall`、多�
 
 `SymNaviT.ocx`（ツール）・`SymNaviV.ocx`（管理ポイント設定）・`SymnaviW.ocx` / `SymnaviC.exe`（ファイルからの取り込み）・`kvrwbcpapi_9400.dll`（管理ポイント登録 `NaviCPImport`）は、設定・取り込み・管理用で、問い合わせ結果の取り出しには使えない。
 
-### 12-4. 速さの見込み
+### 12-4. 速さの見込み（2026-10-28 に見直し）
 
-実機のログ（11 章）では、SIKALOT は「開く」が 6.9 秒で返った時点で、SymNavi の小窓は「データの読み込み中…（3,468 件完了）10%」だった。残りは保存（xls 19〜23 秒）・コピー（33 秒）の間に読み込まれていた。xls・CSV・クリップボードのどれでも同じくらいかかったので、時間の大半は**サーバからデータを受け取る時間**とみられる。スクリプトバッチや API に変えても、この時間はほぼ変わらない見込み。変わるのは、画面・DDE・小窓を扱わなくてよくなること（止まりにくさ）と、起動・ログインの数秒。
+最初は「時間の大半はサーバからの受け取り」と書いたが、誤り。10/22 の「比べる」では、SIKALOT を クリップボード（32.9 秒）→ CSV 指定の保存（19.8 秒）→ xls の保存（19.0 秒）の順に 3 回受け取っている。クリップボードの時点で全データは SymNavi に届いているのに、2 回目・3 回目の保存もそれぞれ約 19 秒かかった。時間は**保存のたびに SymNavi の中でかかっている**（書式づくり・書き出し、または保存のたびの取り直し）。
+- スクリプトバッチは結果を「保存」で出すので、同じ処理を通り、速さはあまり変わらない見込み。
+- 拡張 API の 1 行ずつの取得（`NaviGetRecordData`）は保存の処理を通らないので、大きく速くなる可能性がある。保存のたびの取り直しが原因なら、その分は API でもかかる。実機で測って決める（12-6）。
 
 ### 12-5. 次の一歩（提案）
 
 スクリプトバッチ（12-1）を、取り出し方式の選択肢として足す（既定は今の DDE のまま）。ツールが `.rnsc` を作り、`rn_script.exe a -u … <rnsc> <ログフォルダ>` を実行し、RNE ごとの xls を今の読み取りで読む。失敗したら今の方式でやり直す。実機で 1 回動かし、画面が出ないこと・値が今と同じこと・時間を記録してから既定にするか決める。
+
+### 12-6. 拡張 API の呼び方（追加の解析）と測定
+
+- `NaviOpenSession(int* 結果, ユーザ, パスワード, サーバ)`: KVR_D の `CSymNaviSession::Open` のトレース文 `"(%s,xxxx,%s,%s)"` から、2 番目がパスワード（伏せ字にしている）。
+- `NaviExecuteCatalog(文書, int* 結果, int* 状態, int, 未使用)`: SymNavi.exe は `Execute(&状態, 1)` で呼んでいる。
+- `NaviDownLoadData(文書, int* 結果, int 件数, int* 取得件数)`: SymNavi.exe は `DownLoadData(65535 − 取得済み)` で呼んでいる（65,535 行まで）。
+- `NaviGetRecordData(文書, int* 結果, 行, 未使用, BSTR* 値)`: 1 行分を文字で返す（中で `GetRecordData(行, 0x20)`）。区切り（タブか空白か）と、行が 0 始まりか 1 始まりかは、測定で確かめる（1 行目を見本として記録する）。BSTR の中身は Shift-JIS のバイト（`SysAllocStringByteLen`）。
+- `NaviSaveData(文書, int* 結果, パス, 形式などのビット, 数値)`: 下位 4 bit が形式（0〜5, 7〜9, 15）、0xF0・0xF00・0x3000・0xC000 にも選択肢。`CSymNaviDoc::SaveData` に渡す。
+- `NaviConnectResourceNoAuth(int* 結果)`、`NaviCloseCatalog(文書)`、`NaviCloseSession()`、`NaviGetErrorCode(int*)`、`NaviGetErrorMessage(int* 結果, BSTR*)`。
+- 測定: 受け取り方「拡張 API と比べる」。32 bit PowerShell で上の順に呼び、各段階の秒数・件数・1 行目の見本・エラー（コードと文言）を記録し、今の方式の結果と比べる（`app/extract/naviapi.py`、`app/extract/ps/navi_api.ps1`）。

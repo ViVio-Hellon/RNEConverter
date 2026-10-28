@@ -533,6 +533,54 @@ class ClipboardReceiveTest(SymNaviExtractTest):
         self.assertEqual(sorted(p.name for p in tsv.parent.iterdir()), [tsv.name])  # 比べた一時ファイルは消す
 
 
+class ApiCompareTest(SymNaviExtractTest):
+    """受け取り方「拡張 API と比べる」: 先に API で測り、取り出した後に今の方式と比べた行をログに残す。出力は今の方式。"""
+
+    def test_before_run_then_compare_line(self):
+        ex = SymNaviExtractor(SymNaviConfig(dde_client="python", receive="api_compare"), {"id": "u", "pass": "p"}, FakeRunner([]))
+        fake = FakeDde(DirectDdeTest.text_writer)
+        ex.dde_factory = lambda: fake
+        seen = {}
+
+        def probe(exe, server, cred, jobs, work, timeout, **kw):
+            seen["jobs"] = jobs
+            Path(jobs[0]["out"]).write_text("L3283B0\t12\n0012\t\n", encoding="utf-8")
+            return {"ok": True, "seconds": 4.2, "ps_version": "5.1", "ptr_size": 4, "language_mode": "FullLanguage",
+                    "steps": [{"name": "login", "sec": 0.7, "rc": 0, "err": ""}],
+                    "jobs": {"SIKAHIKI": {"ok": True, "sec": {"open": 0.4, "execute": 1.1, "total": 3.0},
+                                          "rows_written": 2, "fields": 2}}}
+
+        with mock.patch.object(symnavi.naviapi, "run_probe", probe), self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            ex.before_run([("SIKAHIKI", self.rne), ("NONE", None)], self.work)
+            tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+            ex.close_session()
+        self.assertEqual([j["tag"] for j in seen["jobs"]], ["SIKAHIKI"])          # RNE が無いものは測らない
+        self.assertTrue(any("拡張 API の測定: 全体 4.2 秒" in l for l in cm.output))
+        line = next(l for l in cm.output if "API と比べる SIKAHIKI" in l)
+        self.assertIn("値のちがい 0 個", line)
+        self.assertEqual(tsv.read_text(encoding="utf-8").splitlines()[0], "ﾛｯﾄ番号\t数量")   # 出力は今の方式
+        self.assertFalse(list(self.work.glob("*_api_*.txt")))                     # API の出力は消す
+
+    def test_probe_failure_does_not_stop_the_run(self):
+        ex = SymNaviExtractor(SymNaviConfig(dde_client="python", receive="api_compare"), {"id": "u", "pass": "p"}, FakeRunner([]))
+        ex.dde_factory = lambda: FakeDde(DirectDdeTest.text_writer)
+
+        def probe(*a, **k):
+            raise symnavi.naviapi.NaviApiError("32 bit の PowerShell がありません")
+
+        with mock.patch.object(symnavi.naviapi, "run_probe", probe), self.assertLogs("app.extract.symnavi", "INFO") as cm:
+            ex.before_run([("SIKAHIKI", self.rne)], self.work)
+            tsv = ex.extract(self.rne, "SIKAHIKI", self.work, progress=lambda f, t: None)
+            ex.close_session()
+        self.assertTrue(tsv.exists())
+        self.assertTrue(any("拡張 API で測れませんでした" in l for l in cm.output))
+
+    def test_other_modes_do_not_probe(self):
+        ex = SymNaviExtractor(SymNaviConfig(dde_client="python"), {"id": "u", "pass": "p"}, FakeRunner([]))
+        with mock.patch.object(symnavi.naviapi, "run_probe", side_effect=AssertionError("呼ばれた")):
+            ex.before_run([("SIKAHIKI", self.rne)], self.work)
+
+
 class XlsReaderTest(unittest.TestCase):
     """標準ライブラリだけの xls 読み取り（期待値は xlrd で読んだ値と全セル一致を確認済み）。"""
 

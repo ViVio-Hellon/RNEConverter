@@ -175,7 +175,7 @@ def save_form(app_root: Path, local_base: Path, form: Dict[str, Any]) -> Tuple[s
             "dde_timeout_sec": _int(sy.get("dde_timeout_sec", 120), "保存完了待ち秒数", 10, 3600),
             "dde_client": _choice(sy.get("dde_client"), ("python", "excel"), "python", "SymNavi との連携方式"),
             "save_format": _choice(sy.get("save_format"), ("TXT", "CSV", "BIFF"), "BIFF", "SymNavi の保存形式"),
-            "receive": _choice(sy.get("receive"), ("file", "clipboard", "compare"), "file", "SymNavi からの受け取り方"),
+            "receive": _choice(sy.get("receive"), ("file", "clipboard", "compare", "api_compare"), "file", "SymNavi からの受け取り方"),
             "reuse_session": bool(sy.get("reuse_session", True)),
             "save_dir": _text(sy.get("save_dir")) or "{DATA}/work",
         },
