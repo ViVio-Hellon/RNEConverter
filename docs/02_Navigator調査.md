@@ -213,3 +213,10 @@ C 言語・Visual Basic（Declare）向けの関数 53 個。`__stdcall`、多�
 - `NaviSaveData(文書, int* 結果, パス, 形式などのビット, 数値)`: 下位 4 bit が形式（0〜5, 7〜9, 15）、0xF0・0xF00・0x3000・0xC000 にも選択肢。`CSymNaviDoc::SaveData` に渡す。
 - `NaviConnectResourceNoAuth(int* 結果)`、`NaviCloseCatalog(文書)`、`NaviCloseSession()`、`NaviGetErrorCode(int*)`、`NaviGetErrorMessage(int* 結果, BSTR*)`。
 - 測定: 受け取り方「拡張 API と比べる」。32 bit PowerShell で上の順に呼び、各段階の秒数・件数・1 行目の見本・エラー（コードと文言）を記録し、今の方式の結果と比べる（`app/extract/naviapi.py`、`app/extract/ps/navi_api.ps1`）。
+
+### 12-7. 実機での 1 回目の測定（2026-10-28 16:02）
+
+- 32 bit PowerShell 5.1（FullLanguage）で SymNaviA.dll を読み込めた。`NaviOpenSession` のログインは 1.1 秒で成功。
+- `NaviOpenCatalog` が 4 本とも失敗: 1 本目 `KVR70604 ORACLEへの接続が完了していません`、2 本目以降 `KVR70611 … ORA-01017: ユーザー名/パスワードが無効です`。RNE は Navigator サーバの先の Oracle（基幹 DB）を読むので、ログインとは別に**データベース（リソース）への接続**が要る。
+- SymNavi.exe の流れ（取り込み関数の呼び順から）: `Logon` → `SetLoggedInfo` → `GetBaseDBMS` → `ConnectResourceNoAuth`（サーバに登録された接続情報で接続）。つながらない時は `GetUserIDMode` → `GetBaseUserID` → `GetPassword` → `ConnectOracle(基幹DBのユーザ, パスワード)`、だめなら `ConnectOracle(GetUID, GetPassword)`（ログイン ID とパスワード）。トレース文: `ConnectResource "(%s,%d,%s,xxxx,%s)"`、`ConnectOracle "(%s,xxxx)"`。
+- 対応: 測定スクリプトもログインの直後に `NaviConnectResourceNoAuth(int* 結果)` を呼ぶ。それでも RNE を開けなければ `NaviConnectOracle(int* 結果, ID, パスワード)` を 1 回試して開き直す。どれで通ったかを記録する。PowerShell の進み具合の記録（`#< CLIXML`）はログに出さない。

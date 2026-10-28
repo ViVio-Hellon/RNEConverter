@@ -42,7 +42,7 @@ def api_dll(symnavi_exe: str) -> Path:
 
 def _bootstrap() -> str:
     # 実行ポリシーで .ps1 が止められていても動くよう、短い起動文だけをコマンドで渡し、本体は文字として読んで実行する
-    cmd = "$ErrorActionPreference='Stop'; Invoke-Expression ([IO.File]::ReadAllText($env:RNE_NAVI_PS1, [Text.Encoding]::UTF8))"
+    cmd = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Invoke-Expression ([IO.File]::ReadAllText($env:RNE_NAVI_PS1, [Text.Encoding]::UTF8))"
     return base64.b64encode(cmd.encode("utf-16-le")).decode("ascii")
 
 
@@ -92,6 +92,8 @@ def run_probe(symnavi_exe: str, server: str, cred: Dict[str, str], jobs: List[Di
         assert proc.stdout is not None
         for raw in iter(proc.stdout.readline, b""):
             line = _decode(raw).rstrip("\r\n")
+            if line.startswith(("#< CLIXML", "<Objs ")):   # PowerShell の進み具合の記録（中身は無い）
+                continue
             if line.strip():
                 lines.append(line)
                 log.info("  [api] %s", line)

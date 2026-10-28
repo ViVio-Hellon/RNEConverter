@@ -8,7 +8,8 @@
 # Every step prints one line "step name=... tag=... sec=... rc=... err=..." so Python can show progress and keep a record.
 # Records are written to "out" as UTF-8, one record per line (CR/LF inside a record are written as \r \n).
 $ErrorActionPreference = 'Stop'
-$result = [ordered]@{ ok = $false; ps_version = "$($PSVersionTable.PSVersion)"; ptr_size = [IntPtr]::Size;
+$ProgressPreference = 'SilentlyContinue'   # keep CLIXML progress records off stdout
+$result = [ordered]@{ ok = $false; connect = ""; ps_version = "$($PSVersionTable.PSVersion)"; ptr_size = [IntPtr]::Size;
                       language_mode = "$($ExecutionContext.SessionState.LanguageMode)"; steps = @(); jobs = [ordered]@{}; error = "" }
 function Save-Result { $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $env:RNE_NAVI_RESULT -Encoding UTF8 }
 function Say([string]$line) { [Console]::Out.WriteLine($line); [Console]::Out.Flush() }
@@ -27,6 +28,7 @@ public static class NaviApi {
   [DllImport("SymNaviA.dll", CharSet = CharSet.Ansi)] public static extern void NaviOpenSession(out int rc, string user, string pass, string server);
   [DllImport("SymNaviA.dll")] public static extern void NaviCloseSession();
   [DllImport("SymNaviA.dll")] public static extern void NaviConnectResourceNoAuth(out int rc);
+  [DllImport("SymNaviA.dll", CharSet = CharSet.Ansi)] public static extern void NaviConnectOracle(out int rc, string user, string pass);
   [DllImport("SymNaviA.dll", CharSet = CharSet.Ansi)] public static extern IntPtr NaviOpenCatalog(out int rc, string path);
   [DllImport("SymNaviA.dll")] public static extern void NaviCloseCatalog(IntPtr doc);
   [DllImport("SymNaviA.dll")] public static extern void NaviExecuteCatalog(IntPtr doc, out int rc, out int state, int mode, int unused);
@@ -68,9 +70,11 @@ public static class NaviApi {
   if ($h -eq [IntPtr]::Zero) { throw "LoadLibrary failed: $($env:RNE_NAVI_DLL) (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))" }
 
   $sw = [Diagnostics.Stopwatch]::StartNew()
+  $script:lastErr = ""
   function Step([string]$name, [string]$tag, [int]$rc, [string]$extra = "") {
     $sec = [math]::Round($sw.Elapsed.TotalSeconds, 2)
     $err = if ($rc -ne 0) { [NaviApi]::LastError() } else { "" }
+    if ($err) { $script:lastErr = $err }
     $s = [ordered]@{ name = $name; tag = $tag; sec = $sec; rc = $rc; err = $err; extra = $extra }
     $script:result.steps += $s
     Say ("step name=$name tag=$tag sec=$sec rc=$rc" + $(if ($extra) { " $extra" } else { "" }) + $(if ($err) { " err=$err" } else { "" }))
@@ -81,6 +85,14 @@ public static class NaviApi {
   [NaviApi]::NaviOpenSession([ref]$rc, $env:RNE_NAVI_ID, $env:RNE_NAVI_PASS, $env:RNE_NAVI_SERVER)
   Step "login" "" $rc
   if ($rc -ne 0) { throw "login failed" }
+  # SymNavi.exe connects the database resource right after logon (ConnectResourceNoAuth = the connection info
+  # registered on the server). If an RNE still cannot be opened because of the database, it falls back to
+  # ConnectOracle(user, password). Do the same, and record which one worked.
+  $rcA = 0
+  [NaviApi]::NaviConnectResourceNoAuth([ref]$rcA)
+  Step "connect_resource_noauth" "" $rcA
+  $result.connect = "noauth rc=$rcA"
+  $oracleTried = $false
 
   $jobs = Get-Content -LiteralPath $env:RNE_NAVI_JOBS -Raw -Encoding UTF8 | ConvertFrom-Json
   foreach ($j in $jobs) {
@@ -93,6 +105,17 @@ public static class NaviApi {
     try {
       $doc = [NaviApi]::NaviOpenCatalog([ref]$rc, [string]$j.rne)
       $job.sec.open = [math]::Round($sw.Elapsed.TotalSeconds, 2); Step "open" $tag $rc
+      if (($rc -ne 0 -or $doc -eq [IntPtr]::Zero) -and -not $oracleTried) {
+        # Database not connected / rejected: connect Oracle with the Navigator login once, then open again
+        $oracleTried = $true
+        if ($doc -ne [IntPtr]::Zero) { [NaviApi]::NaviCloseCatalog($doc); $doc = [IntPtr]::Zero }
+        $rcB = 0
+        [NaviApi]::NaviConnectOracle([ref]$rcB, $env:RNE_NAVI_ID, $env:RNE_NAVI_PASS)
+        Step "connect_oracle" $tag $rcB
+        $result.connect += " / oracle rc=$rcB"
+        $doc = [NaviApi]::NaviOpenCatalog([ref]$rc, [string]$j.rne)
+        $job.sec.open = [math]::Round($sw.Elapsed.TotalSeconds, 2); Step "open" $tag $rc "retry=1"
+      }
       if ($rc -ne 0 -or $doc -eq [IntPtr]::Zero) { throw "open failed" }
 
       $state = 0
@@ -147,7 +170,7 @@ public static class NaviApi {
       $job.sec.read = [math]::Round($sw.Elapsed.TotalSeconds, 2); Step "read" $tag 0 "rows=$($job.rows_written) first=$first"
       $job.ok = ($job.error -eq "")
     } catch {
-      $job.error = "$($_.Exception.Message)"
+      $job.error = "$($_.Exception.Message) ($script:lastErr)"
     } finally {
       if ($doc -ne [IntPtr]::Zero) { [NaviApi]::NaviCloseCatalog($doc) }
       $job.sec.total = [math]::Round($t0.Elapsed.TotalSeconds, 2)
