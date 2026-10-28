@@ -557,7 +557,7 @@ class ApiCompareTest(SymNaviExtractTest):
         self.assertEqual([j["tag"] for j in seen["jobs"]], ["SIKAHIKI"])          # RNE が無いものは測らない
         self.assertTrue(any("拡張 API の測定: 全体 4.2 秒" in l for l in cm.output))
         line = next(l for l in cm.output if "API と比べる SIKAHIKI" in l)
-        self.assertIn("値のちがい 0 個", line)
+        self.assertIn("値のちがい そのまま 0 個 → 数の書式をそろえると 0 個", line)
         self.assertEqual(tsv.read_text(encoding="utf-8").splitlines()[0], "ﾛｯﾄ番号\t数量")   # 出力は今の方式
         self.assertFalse(list(self.work.glob("*_api_*.txt")))                     # API の出力は消す
 

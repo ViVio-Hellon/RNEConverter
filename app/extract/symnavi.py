@@ -1043,6 +1043,9 @@ class SymNaviExtractor(Extractor):
             if job is not None:
                 try:
                     log.warning("%s", naviapi.compare_text(tag, job, tsv, self._marks[-1][1] - self._marks[0][1]))
+                    if job.get("layout"):
+                        from ..transform.tsv_reader import read_tsv
+                        log.warning("%s", naviapi.layout_text(tag, job, read_tsv(tsv)[0]))
                 except Exception as e:  # noqa: BLE001
                     log.warning("拡張 API と比べられませんでした: %s", e)
                 try:

@@ -89,9 +89,23 @@ class NaviApiTest(unittest.TestCase):
         job = {"ok": True, "sec": {"open": 0.5, "total": 3.8}, "rows_written": 2, "fields": 3, "out": str(out)}
         text = naviapi.compare_text("SIKAHIKI", job, tsv, 9.6)
         self.assertIn("拡張 API 3.8 秒", text)
-        self.assertIn("値のちがい 1 個", text)
-        self.assertIn("「数」3 行目 今「3.0」/ API「3」", text)
+        self.assertIn("そのまま 1 個 → 数の書式をそろえると 0 個", text)   # 3.0 と 3 は同じ数
         self.assertIn("今の方式 9.6 秒", text)
+        out.write_text("L1\t12\tA\nL2\t3\tC\n", encoding="utf-8")
+        text = naviapi.compare_text("SIKAHIKI", job, tsv, 9.6)
+        self.assertIn("そのまま 2 個 → 数の書式をそろえると 1 個", text)
+        self.assertIn("列: 備考 1", text)
+        self.assertIn("「備考」3 行目 今「B」/ API「C」", text)
+
+    def test_norm_number(self):
+        for a, b in (("35.000", "35"), ("1220.00", "1220"), ("8.04000", "8.04"), ("0.0", "0"), ("-0.00", "0"),
+                     ("1,234.50", "1234.5"), ("0012", "0012"), ("L3283B0", "L3283B0"), ("", ""), ("2026/10/21", "2026/10/21")):
+            self.assertEqual(naviapi.norm_number(a), b, a)
+
+    def test_layout_text(self):
+        job = {"layout": ["cp kind=0 i=0 name0=ﾛｯﾄ番号 name1=", "di kind=1 i=0 name=数量", "cp kind=2 i=0 rc=1"]}
+        text = naviapi.layout_text("X", job, ["ﾛｯﾄ番号", "数量", "備考"])
+        self.assertIn("3 個のうち 2 個が見つかる", text)
 
 
 if __name__ == "__main__":

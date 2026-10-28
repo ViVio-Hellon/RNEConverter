@@ -29,6 +29,14 @@ public static class NaviApi {
   [DllImport("SymNaviA.dll")] public static extern void NaviCloseSession();
   [DllImport("SymNaviA.dll")] public static extern void NaviConnectResourceNoAuth(out int rc);
   [DllImport("SymNaviA.dll", CharSet = CharSet.Ansi)] public static extern void NaviConnectOracle(out int rc, string user, string pass);
+  [DllImport("SymNaviA.dll")] public static extern void NaviGetControlPointNumber(IntPtr doc, out int rc, int kind, out int n);
+  [DllImport("SymNaviA.dll")] public static extern void NaviGetDataItemNumber(IntPtr doc, out int rc, int kind, out int n);
+  [DllImport("SymNaviA.dll")] public static extern IntPtr NaviGetControlPoint2(IntPtr doc, out int rc, int a, int b);
+  [DllImport("SymNaviA.dll")] public static extern IntPtr NaviGetDataItem2(IntPtr doc, out int rc, int a, int b);
+  [DllImport("SymNaviA.dll")] public static extern void NaviGetNameCP(IntPtr cp, out int rc, int which, ref IntPtr text);
+  [DllImport("SymNaviA.dll")] public static extern void NaviGetNameDI(IntPtr di, out int rc, ref IntPtr text);
+  public static string NameCP(IntPtr cp, int which, out int rc) { IntPtr b = IntPtr.Zero; NaviGetNameCP(cp, out rc, which, ref b); return TakeBstr(ref b); }
+  public static string NameDI(IntPtr di, out int rc) { IntPtr b = IntPtr.Zero; NaviGetNameDI(di, out rc, ref b); return TakeBstr(ref b); }
   [DllImport("SymNaviA.dll", CharSet = CharSet.Ansi)] public static extern IntPtr NaviOpenCatalog(out int rc, string path);
   [DllImport("SymNaviA.dll")] public static extern void NaviCloseCatalog(IntPtr doc);
   [DllImport("SymNaviA.dll")] public static extern void NaviExecuteCatalog(IntPtr doc, out int rc, out int state, int mode, int unused);
@@ -92,7 +100,12 @@ public static class NaviApi {
   [NaviApi]::NaviConnectResourceNoAuth([ref]$rcA)
   Step "connect_resource_noauth" "" $rcA
   $result.connect = "noauth rc=$rcA"
-  $oracleTried = $false
+  # The 1st real run: NoAuth alone was not enough (KVR70604) and ConnectOracle(ID, password) worked. Connect up front
+  $rcB = 0
+  [NaviApi]::NaviConnectOracle([ref]$rcB, $env:RNE_NAVI_ID, $env:RNE_NAVI_PASS)
+  Step "connect_oracle" "" $rcB
+  $result.connect += " / oracle rc=$rcB"
+  $oracleTried = ($rcB -eq 0)
 
   $jobs = Get-Content -LiteralPath $env:RNE_NAVI_JOBS -Raw -Encoding UTF8 | ConvertFrom-Json
   foreach ($j in $jobs) {
@@ -138,12 +151,13 @@ public static class NaviApi {
       $rc2 = 0
       for ($k = 0; $k -lt 20; $k++) {
         $got = 0
-        [NaviApi]::NaviDownLoadData($doc, [ref]$rc, [Math]::Max(1, 65535 - $n), [ref]$got)
+        $ask = [Math]::Max(1, 65535 - $n)
+        [NaviApi]::NaviDownLoadData($doc, [ref]$rc, $ask, [ref]$got)
         $dl += $sw.Elapsed.TotalSeconds
         [NaviApi]::NaviGetRecordNumber($doc, [ref]$rc2, [ref]$n)
         $job.download += [ordered]@{ rc = $rc; got = $got; records = $n }
         Step "download" $tag $rc "got=$got records=$n"
-        if ($rc -ne 0 -or $got -le 0 -or $n -ge 65535) { break }
+        if ($rc -ne 0 -or $got -le 0 -or $got -lt $ask -or $n -ge 65535) { break }
       }
       $job.sec.download = [math]::Round($dl, 2)
       $job.records = $n
@@ -169,6 +183,33 @@ public static class NaviApi {
       } finally { $w.Close() }
       $job.sec.read = [math]::Round($sw.Elapsed.TotalSeconds, 2); Step "read" $tag 0 "rows=$($job.rows_written) first=$first"
       $job.ok = ($job.error -eq "")
+      Save-Result   # keep what we have, in case the layout probe below fails hard
+
+      # Column names (records have none). The meaning of the first argument (layout position) is not documented,
+      # so try 0..7 and record what each returns
+      $layout = @()
+      for ($kind = 0; $kind -le 7; $kind++) {
+        $nc = 0; [NaviApi]::NaviGetControlPointNumber($doc, [ref]$rc, $kind, [ref]$nc)
+        if ($rc -eq 0 -and $nc -gt 0) {
+          for ($i = 0; $i -lt [Math]::Min($nc, 100); $i++) {
+            $cp = [NaviApi]::NaviGetControlPoint2($doc, [ref]$rc, $kind, $i)
+            if ($rc -ne 0 -or $cp -eq [IntPtr]::Zero) { $layout += "cp kind=$kind i=$i rc=$rc"; break }
+            $r1 = 0; $n0 = [NaviApi]::NameCP($cp, 0, [ref]$r1); $r2 = 0; $n1 = [NaviApi]::NameCP($cp, 1, [ref]$r2)
+            $layout += "cp kind=$kind i=$i name0=$n0 name1=$n1"
+          }
+        }
+        $nd = 0; [NaviApi]::NaviGetDataItemNumber($doc, [ref]$rc, $kind, [ref]$nd)
+        if ($rc -eq 0 -and $nd -gt 0) {
+          for ($i = 0; $i -lt [Math]::Min($nd, 100); $i++) {
+            $di = [NaviApi]::NaviGetDataItem2($doc, [ref]$rc, $kind, $i)
+            if ($rc -ne 0 -or $di -eq [IntPtr]::Zero) { $layout += "di kind=$kind i=$i rc=$rc"; break }
+            $r1 = 0; $n0 = [NaviApi]::NameDI($di, [ref]$r1)
+            $layout += "di kind=$kind i=$i name=$n0"
+          }
+        }
+      }
+      $job.layout = $layout
+      Step "layout" $tag 0 "items=$($layout.Count)"
     } catch {
       $job.error = "$($_.Exception.Message) ($script:lastErr)"
     } finally {

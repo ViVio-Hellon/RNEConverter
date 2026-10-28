@@ -220,3 +220,19 @@ C 言語・Visual Basic（Declare）向けの関数 53 個。`__stdcall`、多�
 - `NaviOpenCatalog` が 4 本とも失敗: 1 本目 `KVR70604 ORACLEへの接続が完了していません`、2 本目以降 `KVR70611 … ORA-01017: ユーザー名/パスワードが無効です`。RNE は Navigator サーバの先の Oracle（基幹 DB）を読むので、ログインとは別に**データベース（リソース）への接続**が要る。
 - SymNavi.exe の流れ（取り込み関数の呼び順から）: `Logon` → `SetLoggedInfo` → `GetBaseDBMS` → `ConnectResourceNoAuth`（サーバに登録された接続情報で接続）。つながらない時は `GetUserIDMode` → `GetBaseUserID` → `GetPassword` → `ConnectOracle(基幹DBのユーザ, パスワード)`、だめなら `ConnectOracle(GetUID, GetPassword)`（ログイン ID とパスワード）。トレース文: `ConnectResource "(%s,%d,%s,xxxx,%s)"`、`ConnectOracle "(%s,xxxx)"`。
 - 対応: 測定スクリプトもログインの直後に `NaviConnectResourceNoAuth(int* 結果)` を呼ぶ。それでも RNE を開けなければ `NaviConnectOracle(int* 結果, ID, パスワード)` を 1 回試して開き直す。どれで通ったかを記録する。PowerShell の進み具合の記録（`#< CLIXML`）はログに出さない。
+
+### 12-8. 実機での 2 回目の測定: 拡張 API は約 4 倍速い（2026-10-28 16:18）
+
+`NaviConnectResourceNoAuth` は rc=0 だったが、1 本目を開くと `KVR70604`（13.3 秒待たされた）。`NaviConnectOracle(ID, パスワード)` で接続し直すと、開けるようになった。以降は 4 本とも成功。
+
+| RNE | 行 × 列 | 今の方式（画面＋DDE） | 拡張 API（開く / 実行 / 取り込み / 読み出し） |
+|---|---|---|---|
+| SIKAHIKI | 1,689 × 12 | 6.1 秒 | 0.9 秒（0.24 / 0.38 / 0.09 / 0.14、初回の接続待ちを除く） |
+| SIKALOT_圧縮 | 14,860 × 46 | 27.1 秒 | **5.7 秒**（0.26 / 2.15 / 2.38 / 0.91） |
+| SIKAODR | 5,557 × 30 | 9.7 秒 | 2.7 秒（0.31 / 1.60 / 0.49 / 0.33） |
+| LS4LOT | 526 × 13 | 3.5 秒 | 1.7 秒（0.22 / 0.92 / 0.53 / 0.02） |
+
+- 行数・列数は 4 本とも一致。行はタブ区切り、0 番目から。`DownLoadData` は 1 回で全件（2 回目は rc=2・KVR70604 で 0 件）。
+- 値の違いは、見えた例がすべて数の表示用の書式（`35`→`35.000`、`1220`→`1220.00`、`0`→`0.0`、`8.04`→`8.04000`）。末尾の 0 をそろえて比べ直す。
+- API の行には列名が無い。`NaviGetControlPointNumber(文書, 結果, 種類, 件数)`・`NaviGetControlPoint2(文書, 結果, 種類, 番号)`・`NaviGetNameCP(管理ポイント, 結果, 番号, BSTR*)`、データ項目は `NaviGetDataItemNumber`・`NaviGetDataItem2`・`NaviGetNameDI(データ項目, 結果, BSTR*)`。「種類」の意味は不明なので、次の測定で 0〜7 を試して名前を記録する。
+- 次の測定から: ログイン直後に `NaviConnectOracle` も呼ぶ（初回の 13 秒をなくす）。取り込みは要求より少なく返ったら打ち切る。

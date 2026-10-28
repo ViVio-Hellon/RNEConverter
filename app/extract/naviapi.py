@@ -149,8 +149,29 @@ def read_records(path: Path, fields: int) -> Tuple[List[List[str]], str]:
     return [[r] for r in rows], f"区切りが分かりません（1 行目: {rows[0][:80]!r}）"
 
 
+_DEC = None
+
+
+def norm_number(v: str) -> str:
+    """表示用の書式の数（35.000 / 1220.00 / 1,234.50）を、xls と同じ形（35 / 1220 / 1234.5）にする。数でなければそのまま。"""
+    import re
+    global _DEC
+    if _DEC is None:
+        _DEC = re.compile(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?")
+    t = v.strip()
+    if not t or not _DEC.fullmatch(t):
+        return v
+    t = t.replace(",", "")
+    if "." in t:
+        t = t.rstrip("0").rstrip(".")
+    if t in ("-0", ""):
+        t = "0"
+    return t
+
+
 def compare_text(tag: str, job: Dict[str, object], dde_tsv: Path, dde_sec: float) -> str:
-    """拡張 API と今の方式（DDE・xls）の、時間と中身の違い。ログに 1 行で残す。"""
+    """拡張 API と今の方式（DDE・xls）の、時間と中身の違い。ログに 1 行で残す。
+    値は、そのまま比べた数と、数の書式（末尾の 0・桁区切り）をそろえて比べた数の両方を出す。"""
     from ..transform.tsv_reader import read_tsv
     sec = job.get("sec") or {}
     parts = " / ".join(f"{k} {v} 秒" for k, v in sec.items() if k != "total")   # type: ignore[union-attr]
@@ -162,15 +183,39 @@ def compare_text(tag: str, job: Dict[str, object], dde_tsv: Path, dde_sec: float
         api_rows, how = read_records(Path(str(job.get("out"))), int(job.get("fields") or 0))
     except OSError as e:
         return f"API と比べる {tag}: {head}・出力を読めません（{e}） ／ 今の方式 {dde_sec:.1f} 秒"
-    diffs, examples = 0, []
-    if api_rows and len(api_rows[0]) == len(cols):
-        for i in range(min(len(rows), len(api_rows))):
-            for j, (a, b) in enumerate(zip(rows[i], api_rows[i])):
-                if a != b:
-                    diffs += 1
-                    if len(examples) < 4:
-                        examples.append(f"「{cols[j]}」{i + 2} 行目 今「{a[:30]}」/ API「{b[:30]}」")
-        cmp = f"区切り {how}・値のちがい {diffs:,} 個" + (f"（例: {' / '.join(examples)}）" if examples else "")
-    else:
+    if not (api_rows and len(api_rows[0]) == len(cols)):
         cmp = f"列の数が合いません（{how}）。1 行目: {(job.get('sample') or [''])[0][:120]}"   # type: ignore[index]
-    return (f"API と比べる {tag}: {head}・{cmp} ／ 今の方式 {dde_sec:.1f} 秒・{len(rows):,} 行 × {len(cols)} 列")
+        return f"API と比べる {tag}: {head}・{cmp} ／ 今の方式 {dde_sec:.1f} 秒・{len(rows):,} 行 × {len(cols)} 列"
+    raw, left, examples = 0, 0, []
+    by_col: Dict[str, int] = {}
+    for i in range(min(len(rows), len(api_rows))):
+        for j, (a, b) in enumerate(zip(rows[i], api_rows[i])):
+            if a == b:
+                continue
+            raw += 1
+            if norm_number(a) == norm_number(b):
+                continue
+            left += 1
+            by_col[cols[j]] = by_col.get(cols[j], 0) + 1
+            if len(examples) < 6:
+                examples.append(f"「{cols[j]}」{i + 2} 行目 今「{a[:30]}」/ API「{b[:30]}」")
+    worst = "、".join(f"{c} {n:,}" for c, n in sorted(by_col.items(), key=lambda x: -x[1])[:6])
+    cmp = (f"区切り {how}・行数 {'同じ' if len(rows) == len(api_rows) else f'ちがう（今 {len(rows):,} / API {len(api_rows):,}）'}・"
+           f"値のちがい そのまま {raw:,} 個 → 数の書式をそろえると {left:,} 個"
+           + (f"（列: {worst}。例: {' / '.join(examples)}）" if left else ""))
+    return f"API と比べる {tag}: {head}・{cmp} ／ 今の方式 {dde_sec:.1f} 秒・{len(rows):,} 行 × {len(cols)} 列"
+
+
+def layout_text(tag: str, job: Dict[str, object], dde_cols: List[str]) -> str:
+    """API が返した列の情報（管理ポイント・データ項目の名前）と、今の方式の列名がどれだけ合うか。"""
+    lay = [str(x) for x in (job.get("layout") or [])]   # type: ignore[union-attr]
+    names = []
+    for x in lay:
+        for key in (" name0=", " name1=", " name="):
+            if key in x:
+                v = x.split(key, 1)[1].split(" name1=")[0].strip()
+                if v:
+                    names.append(v)
+    hit = [c for c in dde_cols if c in names]
+    return (f"拡張 API の列の情報 {tag}: {len(lay)} 件・今の列名 {len(dde_cols)} 個のうち {len(hit)} 個が見つかる。"
+            f"中身: {' | '.join(lay)[:1500]}")
