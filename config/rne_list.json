@@ -29,7 +29,7 @@
   },
   {
     "enabled": false,
-    "rne": "KURAIRE.RNE",
+    "rne": "梱包実績(当月_倉入れ日付順).RNE",
     "output": "KURAIRE",
     "table_name": "倉入実績",
     "key_columns": [
