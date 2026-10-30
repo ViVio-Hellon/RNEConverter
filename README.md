@@ -182,6 +182,17 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 
 出力するファイルは設定タブ →「出力するファイル」で選びます（既定は `<出力名>.sqlite3` だけ。`.csv` と `.current.json` は選んだ時だけ）。CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。
 
+## 倉入実績集計（actuals-dashboard）への出力
+
+倉入実績集計（旧「倉入実績グループ集計」VBA ブックの置き換え）は、倉入実績を本ツールの出力から読みます（SymNavi の処理を二重に持たないため）。
+`config/rne_list.json` に `KURAIRE` の 1 行があります。**最初は無効（`enabled: false`）** です。
+
+1. 旧ブックと同じフォルダにあった倉入実績の RNE ファイルを `rne/` に置き、名前を `KURAIRE.RNE` にする（または設定タブの RNE 一覧で実際の名前を指定する）
+2. 設定タブの RNE 一覧で `KURAIRE` を有効にする
+3. 実行すると、配布先に `KURAIRE.sqlite3`（表「倉入実績」）ができる。倉入実績集計は新しいファイルを見つけると自動で取り込み、ロット番号ごとに蓄積する
+
+倉入実績集計の「データ更新」ボタンは、本ツールを `start_app.py --only KURAIRE` で呼びます（`--only` は有効な行だけが対象）。
+
 ## python-web-tools（梱包資材総合ツール）との整合
 
 梱包資材総合ツールは仕掛台帳を **sqlite3 のまま**読みます（`packaging_tool/config.py` の `LOT_DB_FILES`、`import_specs.py` の `LOT_IMPORT_SPECS`）。本ツールの既定値はそれに合わせてあります。

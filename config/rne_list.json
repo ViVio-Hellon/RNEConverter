@@ -26,5 +26,18 @@
       "受注番号"
     ],
     "type_overrides": {}
+  },
+  {
+    "enabled": false,
+    "rne": "KURAIRE.RNE",
+    "output": "KURAIRE",
+    "table_name": "倉入実績",
+    "key_columns": [
+      "ﾛｯﾄ番号"
+    ],
+    "type_overrides": {
+      "ﾛｯﾄ番号": "TEXT",
+      "検査番号": "TEXT"
+    }
   }
 ]
