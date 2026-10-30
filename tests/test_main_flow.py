@@ -196,3 +196,41 @@ class ProgressTest(MainFlowTest):
         self.assertTrue(any("行" in c[2] for c in rep.progress_calls), "書込の行数進捗が無い")
         self.assertEqual(rep.items["SAMPLE"][0], "ok")
         self.assertEqual(rep.items["MISSING"][0], "error")
+
+
+class SingleJobTest(unittest.TestCase):
+    """--rne / --output / --save-dir: 呼ぶ側のツールが決めた RNE を 1 本だけ（RNE 一覧・バックアップは使わない）。"""
+
+    def test_single_job(self):
+        import argparse
+        from app.config import BackupEntry
+        from app.main import apply_single_job
+        from app.store.reader import read_meta
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            paths = AppPaths("RNEConverterTest", base / "local").ensure()
+            rne_dir = base / "somewhere"
+            rne_dir.mkdir()
+            shutil.copy(FIXTURE, rne_dir / "SAMPLE.tsv")
+            (rne_dir / "SAMPLE.RNE").write_text("dummy", encoding="utf-8")
+            out_dir = base / "out"
+            out_dir.mkdir()
+            s = Settings()
+            s.extract.mode = "tsv_dir"
+            s.extract.rne_dir = str(base / "rne")
+            s.extract.tsv_dir = str(rne_dir)
+            s.output.save_dir = str(base / "default_share")
+            s.output.replace_wait_sec = 0
+            s.rne_list = [RneEntry(rne="OTHER.RNE", output="OTHER")]
+            s.backup_list = [BackupEntry(source_dir=str(base), file_name="x", target_dir=str(base))]
+            args = argparse.Namespace(rne=str(rne_dir / "SAMPLE.RNE"), output="KURAIRE_T", save_dir=str(out_dir),
+                                      table="倉入実績", key_column=["ﾛｯﾄ番号"], text_column=["ﾛｯﾄ番号"])
+            apply_single_job(s, args)
+            rc = run_job(s, paths, ConsoleReporter(), only=["KURAIRE_T"])
+            self.assertEqual(rc, 0)
+            out = out_dir / "KURAIRE_T.sqlite3"
+            self.assertEqual(verify_database(out, "倉入実績"), 4)
+            self.assertEqual(read_meta(out)["source_rne"], "SAMPLE.RNE")
+            self.assertFalse((base / "default_share").exists())     # 設定の配布先には出さない
+            self.assertEqual([e.output for e in s.rne_list], ["KURAIRE_T"])
+            self.assertEqual(s.backup_list, [])

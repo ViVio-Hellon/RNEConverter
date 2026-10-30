@@ -375,6 +375,19 @@ def _run_job_body(s: Settings, paths: AppPaths, reporter: Reporter, only, mode_o
     return 0
 
 
+def apply_single_job(s: Settings, args) -> None:
+    """--rne / --output / --save-dir: この実行だけ、指定の RNE 1 本を処理する（バックアップもしない）。"""
+    from .config import RneEntry
+    s.rne_list = [RneEntry(rne=str(args.rne), output=str(args.output), enabled=True,
+                           table_name=args.table or None, key_columns=list(args.key_column or []),
+                           type_overrides={c: "TEXT" for c in (args.text_column or [])})]
+    if args.save_dir:
+        s.output.save_dir = str(args.save_dir)
+    s.backup_list = []
+    log.info("指定の RNE を 1 本だけ実行します: rne=%s output=%s save_dir=%s table=%s",
+             args.rne, args.output, s.output.save_dir, args.table or s.output.table_name)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="rneconverter", description="RNE → SQLite 変換")
     ap.add_argument("--web", action="store_true", help="ブラウザで画面を開く（引数なしの既定）")
@@ -386,7 +399,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--only", action="append", help="この output 名だけ処理する（--run を兼ねる。複数指定可）")
     ap.add_argument("--extract-mode", choices=["symnavi", "tsv_dir"], help="抽出方式を一時的に上書きする")
     ap.add_argument("--check-config", action="store_true", help="設定を検証して終了する")
+    # 呼ぶ側のツールが決めた RNE を 1 本だけ実行する（RNE 一覧・保存した設定は書き換えない。倉入実績集計の「データ更新」）
+    ap.add_argument("--rne", help="RNE ファイル（フルパス）。--output と一緒に使う")
+    ap.add_argument("--output", help="作るファイルの名前（拡張子なし。例 KURAIRE → KURAIRE.sqlite3）")
+    ap.add_argument("--save-dir", help="作ったファイルを置くフォルダ（この実行だけ。省略時は設定の配布先）")
+    ap.add_argument("--table", help="表の名前（省略時は設定の既定）")
+    ap.add_argument("--key-column", action="append", default=[], help="索引を作る列（複数指定可）")
+    ap.add_argument("--text-column", action="append", default=[], help="文字として保存する列（複数指定可）")
     args = ap.parse_args(argv)
+    if bool(args.rne) != bool(args.output):
+        print("--rne と --output は一緒に指定してください。")
+        return 2
 
     app_root = AppPaths.app_root()
     paths = AppPaths(_read_app_id(app_root)).ensure()
@@ -405,7 +428,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.gui:
         from .gui import run_gui
         return run_gui(app_root, paths)
-    batch = args.run or args.ui or args.check_config or bool(args.only) or bool(args.extract_mode)
+    batch = args.run or args.ui or args.check_config or bool(args.only) or bool(args.extract_mode) or bool(args.rne)
     if args.web or not batch:
         from . import bootstate
         bootstate.write("設定を確認しています", 45, directory=paths.runtime)
@@ -416,6 +439,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ConfigError as e:
         log.error("設定エラー:\n%s", e)
         return 2
+    if args.rne:
+        apply_single_job(s, args)
+        args.only = [args.output]
     if args.check_config:
         log.info("設定 OK: rne=%d backup=%d save_dir=%s mode=%s", len(s.rne_list), len(s.backup_list), s.output.save_dir, s.extract.mode)
         return 0
