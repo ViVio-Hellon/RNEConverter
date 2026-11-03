@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .. import __version__, bootstate, buildinfo, config_store, diagnose, logsetup, runlog
 from ..config import ConfigError, load_settings
-from ..locking import LocalLock, LockHeld
+from ..locking import LocalLock, LockHeld, kill_pid, pid_alive, read_lock, same_process
 from ..paths import AppPaths
 from . import settings_api
 from .checks import has_blocking, run_checks
@@ -677,7 +677,8 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
 
 
 def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[bool],
-           port: Optional[int], ready: Optional[threading.Event], holder: Optional[Dict[str, Any]]) -> int:
+           port: Optional[int], ready: Optional[threading.Event], holder: Optional[Dict[str, Any]],
+           replaced: bool = False) -> int:
     cfg = _server_settings(app_root)
     if open_browser is None:
         open_browser = cfg["open_browser"]
@@ -693,6 +694,17 @@ def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[
             info = {}
         url = info.get("url")
         health = _probe(url, app_id) if url else None
+        if not health and not replaced:
+            # 起動の途中かもしれないので少し待つ。それでも応答しなければ、応答しなくなった前回の画面（自分のもの）
+            # なので終わらせて起動し直す（ロックの PID は起動時刻まで確かめてあり、別のプログラムではない）
+            for _ in range(10):
+                time.sleep(0.5)
+                health = _probe(url, app_id) if url else None
+                if health:
+                    break
+            if not health and _end_unresponsive(paths, "起動"):
+                bootstate.write("応答しない前回の画面を終了しました。起動し直しています", 45, directory=paths.runtime)
+                return _serve(app_root, paths, app_id, open_browser, port, ready, holder, replaced=True)
         mine = buildinfo.current()
         if health and health.get("build") != mine and not health.get("running"):
             # フォルダを新しい版に入れ替えた後、古い版の画面が残っている。そのまま開くと古いコードで試すことになるので、
@@ -701,7 +713,7 @@ def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[
                         health.get("build"), mine)
             bootstate.write("古い版の画面を終了しています", 40, directory=paths.runtime)
             if _request_shutdown(url) and _wait_lock_free(paths.runtime, "web.lock", 20):
-                return _serve(app_root, paths, app_id, open_browser, port, ready, holder)
+                return _serve(app_root, paths, app_id, open_browser, port, ready, holder, replaced=True)
             log.error("古い版の画面を終了できませんでした。そのまま開きます")
         elif health and health.get("build") != mine:
             log.warning("動いている画面は古い版ですが、実行中のため入れ替えません。終わってから起動し直してください")
@@ -812,6 +824,35 @@ def _request_shutdown(url: str) -> bool:
         return False
 
 
+def _end_unresponsive(paths: AppPaths, why: str) -> bool:
+    """画面のサーバーが応答しない時: ロックの持ち主が本当に前回のこのツールなら終わらせ、ロックと接続先の記録を片付ける。
+    持ち主がもういなければ（PC の再起動・強制終了の後）、記録だけ片付ける。片付けたら True。"""
+    lock_file = paths.runtime / "web.lock"
+    info = read_lock(lock_file) or {}
+    pid = int(info.get("pid", 0) or 0)
+    if pid and same_process(info):
+        log.warning("前回の画面（pid=%d、%s に起動）が応答しません。終了させます（%s）", pid, info.get("time"), why)
+        kill_pid(pid)
+        for _ in range(50):
+            if not pid_alive(pid):
+                break
+            time.sleep(0.1)
+        if pid_alive(pid):
+            log.error("前回の画面（pid=%d）を終了できませんでした", pid)
+            return False
+    elif lock_file.exists():
+        log.warning("前回の画面はもう動いていません。残っていた記録を片付けます（pid=%s）", pid or "?")
+    for f in (lock_file, paths.runtime / "server.json"):
+        try:
+            f.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.error("片付けられません: %s（%s）", f, e)
+            return False
+    return True
+
+
 def _wait_lock_free(runtime: Path, name: str, timeout: float) -> bool:
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -827,13 +868,19 @@ def stop_running(paths: AppPaths, app_id: str) -> int:
     try:
         info = json.loads(info_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        if (paths.runtime / "web.lock").exists():
+            _end_unresponsive(paths, "stop.bat")   # 接続先の記録が無いのにロックだけ残っている
         log.info("起動中の画面はありません")
         return 0
     url = info.get("url", "")
     health = _probe(url, app_id) if url else None
     if not health:
-        log.info("起動中の画面に接続できません（すでに終了している可能性）: %s", url)
-        return 0
+        # 応答しない画面が残っている、または前回の記録だけが残っている。どちらも片付けて、次は普通に起動できるようにする
+        log.info("起動中の画面に接続できません: %s", url)
+        if _end_unresponsive(paths, "stop.bat"):
+            log.info("片付けました。Start.vbs で起動できます")
+            return 0
+        return 1
     if not _request_shutdown(url):
         return 1
     for _ in range(40):
