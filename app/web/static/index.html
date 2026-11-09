@@ -41,20 +41,6 @@
 <main>
 <!-- ===================== 実行 ===================== -->
 <section class="panel" data-panel="run" id="panel-run">
-  <div class="grid2">
-    <div class="card">
-      <div class="card-head"><h2>入力と出力</h2><button type="button" class="btn btn-small" id="btn-req-edit">設定を開く</button></div>
-      <div id="req-run" class="req"><p class="muted">確認中…</p></div>
-    </div>
-    <div class="card">
-      <div class="card-head">
-        <h2>実行前の確認</h2>
-        <button id="btn-check" class="btn btn-small" type="button">確認し直す</button>
-      </div>
-      <ul class="checks" id="checks"><li class="muted">確認中…</li></ul>
-    </div>
-  </div>
-
   <div class="card run-card">
     <div class="run-actions">
       <button id="btn-run" class="btn btn-primary" type="button">実行</button>
@@ -74,6 +60,20 @@
     <div class="result-actions" id="result-actions" hidden>
       <span class="hint" id="result-runid"></span>
       <button type="button" class="btn btn-small" id="btn-open-run">履歴で原因を見る</button>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h2>入力と出力</h2><button type="button" class="btn btn-small" id="btn-req-edit">設定を開く</button></div>
+      <div id="req-run" class="req"><p class="muted">確認中…</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>実行前の確認</h2>
+        <button id="btn-check" class="btn btn-small" type="button">確認し直す</button>
+      </div>
+      <ul class="checks" id="checks"><li class="muted">確認中…</li></ul>
     </div>
   </div>
 
