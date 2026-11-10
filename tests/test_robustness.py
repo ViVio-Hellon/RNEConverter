@@ -84,7 +84,7 @@ class NetworkCheckTimeoutTest(unittest.TestCase):
         from app.web.checks import resolve_rne
         base = Path("/x/rne")
         self.assertEqual(resolve_rne(base, "A.RNE"), base / "A.RNE")
-        self.assertEqual(str(resolve_rne(base, "/y/B.RNE")), "/y/B.RNE")
+        self.assertEqual(resolve_rne(base, "/y/B.RNE"), Path("/y/B.RNE"))   # 区切り文字は OS に合わせる
         self.assertEqual(str(resolve_rne(base, r"\\srv\share\C.RNE")), r"\\srv\share\C.RNE")
         self.assertEqual(str(resolve_rne(base, r"D:\rne\D.RNE")), r"D:\rne\D.RNE")
 

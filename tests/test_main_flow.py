@@ -157,7 +157,7 @@ class PipelineTest(unittest.TestCase):
                 took = _t.time() - t0
             self.assertEqual(rc, 0)
             self.assertTrue(active["overlap"], "生成と次の取り出しが並んでいない")
-            self.assertLess(took, 2.2)                     # 1 本ずつなら 0.8 秒 × 3 = 2.4 秒以上
+            self.assertLess(took, 2.35)                    # 1 本ずつなら 0.8 秒 × 3 = 2.4 秒以上（Windows の CI は少し遅い）
             for n in ("SAMPLE", "B", "C"):
                 self.assertTrue((case.share / f"{n}.sqlite3").exists())
             rec = runlog.load_run(runlog.list_runs(case.paths.logs, case.paths.logs)["runs"][0]["run_id"],

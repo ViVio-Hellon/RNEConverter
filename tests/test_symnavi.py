@@ -8,6 +8,33 @@ from app.config import CscriptConfig, SymNaviConfig
 from app.extract import dde, symnavi
 from app.extract.symnavi import ExtractError, SymNaviExtractor
 
+# この試験は SymNavi・DDE・窓・クリップボードを偽物で置き換える。Windows で流しても本物の窓の見張りや
+# クリップボード・taskkill に触れないよう、Linux と同じ道を通す（本物を使う試験は個別に available を True にする）
+_AS_LINUX = []
+
+
+class _SysAsLinux:
+    platform = "linux"
+
+    def __getattr__(self, name):
+        import sys as _real_sys
+        return getattr(_real_sys, name)
+
+
+def setUpModule():
+    from app.extract import clipboard, naviapi, winwatch
+    _AS_LINUX[:] = [mock.patch.object(winwatch, "available", lambda: False),
+                    mock.patch.object(clipboard, "available", lambda: False)]
+    for mod in (symnavi, dde, naviapi):
+        _AS_LINUX.append(mock.patch.object(mod, "sys", _SysAsLinux()))
+    for x in _AS_LINUX:
+        x.start()
+
+
+def tearDownModule():
+    for x in _AS_LINUX:
+        x.stop()
+
 XLS_FIXTURE = Path(__file__).parent / "fixtures" / "symnavi_page1.xls"
 
 
