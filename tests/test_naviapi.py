@@ -54,6 +54,7 @@ class NaviApiTest(unittest.TestCase):
     def jobs(self):
         return [{"tag": "SIKAHIKI", "rne": "C:/x/a.RNE", "out": str(self.dir / "SIKAHIKI.api.txt")}]
 
+    @unittest.skipIf(os.name == "nt", "偽の PowerShell（#! 付きの Python）は Windows では起動できない。本物は実機で確認済み")
     def test_password_goes_by_environment_not_command_line(self):
         lines = []
         res = naviapi.run_probe(self.exe, "SRV", {"id": "u1", "pass": "secret-pass"}, self.jobs(), self.dir / "w", 30,
@@ -64,6 +65,7 @@ class NaviApiTest(unittest.TestCase):
         self.assertTrue(any(l.startswith("step name=open") for l in lines))
         self.assertEqual(list((self.dir / "w").iterdir()), [])         # 受け渡しのファイルは消す
 
+    @unittest.skipIf(os.name == "nt", "偽の PowerShell（#! 付きの Python）は Windows では起動できない")
     def test_silent_hang_is_stopped(self):
         with mock.patch.dict(os.environ, {"FAKE_HANG": "1"}), self.assertRaises(naviapi.NaviApiError) as cm:
             naviapi.run_probe(self.exe, "SRV", {"id": "u", "pass": "p"}, self.jobs(), self.dir / "w", 1.5)

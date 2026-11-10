@@ -29,6 +29,12 @@ def reset_logging():
         if isinstance(h, logsetup.AsyncFileHandler):
             h.close()
     logsetup._state["handler"] = None
+    crash = logsetup._state.get("crash")
+    if crash is not None:   # Windows では開いたままのファイルを消せない（一時フォルダの片付けで落ちる）
+        import faulthandler
+        faulthandler.disable()
+        crash.close()
+        logsetup._state["crash"] = None
 
 
 class AsyncFileHandlerTest(unittest.TestCase):

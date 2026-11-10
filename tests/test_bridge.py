@@ -205,11 +205,10 @@ class ExclusionTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        # 片付けは最後に（錠を握る子プロセスを止めてから消す。Windows は握られたファイルを消せない）
+        self.addCleanup(self.tmp.cleanup)
         self.runtime = Path(self.tmp.name) / "runtime"
         self.runtime.mkdir()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def _hold_as_desktop(self):
         """別プロセスが instance.lock を握り、デスクトップ版の印を書く（exe の代わり）。"""
