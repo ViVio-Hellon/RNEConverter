@@ -99,7 +99,7 @@ class UnresponsiveServerTest(unittest.TestCase):
                  "started": locking.process_started(proc.pid)}), encoding="utf-8")
             (self.paths.runtime / "server.json").write_text(json.dumps({"url": "http://127.0.0.1:9/"}), encoding="utf-8")
             calls = []
-            real = server._serve
+            real = server._serve_inner
 
             def fake_serve(*a, **k):
                 if k.get("replaced"):
@@ -107,7 +107,7 @@ class UnresponsiveServerTest(unittest.TestCase):
                     return 0
                 return real(*a, **k)
 
-            with mock.patch.object(server, "_serve", fake_serve), mock.patch.object(server.time, "sleep", lambda s: None):
+            with mock.patch.object(server, "_serve_inner", fake_serve), mock.patch.object(server.time, "sleep", lambda s: None):
                 rc = real(Path(self.tmp.name), self.paths, "RNELockTest", False, 0, None, None)
             self.assertEqual((rc, calls), (0, ["restart"]))
             proc.wait(timeout=5)

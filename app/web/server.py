@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from .. import __version__, bootstate, buildinfo, config_store, diagnose, logsetup, runlog
+from .. import __version__, bootstate, buildinfo, config_store, diagnose, instance, logsetup, runlog
 from ..config import ConfigError, load_settings
 from ..locking import LocalLock, LockHeld, kill_pid, pid_alive, read_lock, same_process
 from ..paths import AppPaths
@@ -67,6 +67,19 @@ class WebApp:
         self._last_tick: Optional[float] = None
         self.shutdown_reason = ""
         self.build = buildinfo.current()
+        self.mode = "browser"          # "browser"（Start.vbs・ポート）/ "desktop"（exe・標準入出力）
+        self.stopper: Optional[Any] = None   # 受け付けを止める関数（ブラウザ版は httpd.shutdown）
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/" if self.mode == "browser" else "http://app.localhost/"
+
+    def allowed_hosts(self) -> Tuple[str, ...]:
+        """受け付ける Host。ほかのサイトのページから操作させない（DNS リバインディング対策）。"""
+        if self.mode == "desktop":
+            # exe の中の宛先（Windows の WebView2 は app.localhost、ほかは app://localhost）。ネットワークは通らない
+            return ("app.localhost", "localhost")
+        return (f"127.0.0.1:{self.port}", f"localhost:{self.port}")
 
     # ---------- 実行 ----------
     def start_run(self, only: Optional[list], started_by: str) -> Tuple[int, Dict[str, Any]]:
@@ -363,7 +376,9 @@ class WebApp:
                 kill_children()
                 if self.state.thread:
                     self.state.thread.join(timeout=15)
-            if self.httpd:
+            if self.stopper is not None:
+                self.stopper()
+            elif self.httpd:
                 self.httpd.shutdown()
 
         threading.Thread(target=_stop, daemon=True).start()
@@ -424,7 +439,226 @@ class WebApp:
                 return
 
 
+# ---------- 画面からの要求（通信の方法から切り離した処理） ----------
+# ブラウザ版は http.server（127.0.0.1 のポート）から、デスクトップ版は標準入出力（bridge）から、同じ handle() を呼ぶ。
+MAX_BODY = 2_000_000
+_SECURITY_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+_PAGE_CSP = ("default-src 'self'; style-src 'self'; script-src 'self'; "
+             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+
+
+class Request:
+    """画面からの要求 1 件。headers の名前は小文字にそろえる。"""
+
+    def __init__(self, method: str, target: str, headers: Dict[str, str], body: bytes = b"") -> None:
+        u = urlparse(target)
+        self.method = method.upper()
+        self.path = u.path or "/"
+        self.query = u.query
+        self.headers = {str(k).lower(): str(v) for k, v in headers.items()}
+        self.body = body
+
+    def header(self, name: str) -> str:
+        return self.headers.get(name.lower(), "")
+
+
+class Response:
+    def __init__(self, status: int, body: bytes, ctype: str, extra: Optional[Dict[str, str]] = None) -> None:
+        self.status = status
+        self.body = body
+        self.ctype = ctype
+        self.extra = extra or {}
+
+    def header_list(self) -> list:
+        h = [("Content-Type", self.ctype)] + list(_SECURITY_HEADERS.items()) + list(self.extra.items())
+        return h
+
+
+def _text(code: int, msg: bytes) -> Response:
+    return Response(code, msg, "text/plain; charset=utf-8")
+
+
+def _json(code: int, obj: Any) -> Response:
+    return Response(code, settings_api.to_json(obj), "application/json; charset=utf-8")
+
+
+def _json_body(req: Request) -> Dict[str, Any]:
+    if len(req.body) > MAX_BODY:
+        raise ValueError("送信内容が大きすぎます")
+    raw = req.body or b"{}"
+    try:
+        data = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError:
+        raise ValueError("送信内容が JSON ではありません")
+    if not isinstance(data, dict):
+        raise ValueError("送信内容の形が不正です")
+    return data
+
+
+def handle(app: "WebApp", req: Request) -> Response:
+    """要求 1 件に答える（ブラウザ版・デスクトップ版の共通の入口）。"""
+    if req.method == "GET":
+        return _handle_get(app, req)
+    if req.method == "POST":
+        return _handle_post(app, req)
+    return _text(405, b"method not allowed")
+
+
+def _host_ok(app: "WebApp", req: Request) -> bool:
+    return req.header("Host").lower() in app.allowed_hosts()
+
+
+def _guard(app: "WebApp", req: Request, api: bool) -> Optional[Response]:
+    """守り（Host・トークン）。通さない時はその応答を返す。"""
+    if not _host_ok(app, req):
+        return _text(403, b"forbidden host")
+    if api and not secrets.compare_digest(req.header("X-App-Token"), app.token):
+        return _json(403, {"error": "画面の有効期限が切れました。ページを再読み込みしてください。", "reload": True})
+    app.seen(req.header("X-Tab-Id"))
+    return None
+
+
+def _handle_get(app: "WebApp", req: Request) -> Response:
+    if req.path == "/boot.js":
+        # 待機画面（file:// のページ）が <script> で読む。起動していることと画面の URL だけを返す（トークンは返さない）
+        if not _host_ok(app, req):
+            return _text(403, b"forbidden host")
+        info = {"rne": True, "app_id": app.app_id, "url": app.url, "instance": app.instance, "version": __version__}
+        body = ("window.__rneBootProbe && window.__rneBootProbe(" + json.dumps(info, ensure_ascii=False) + ");\n")
+        return Response(200, body.encode("utf-8"), "text/javascript; charset=utf-8")
+    if req.path == "/api/health":
+        if not _host_ok(app, req):
+            return _text(403, b"forbidden host")
+        return _json(200, {"app_id": app.app_id, "version": __version__, "build": app.build, "pid": os.getpid(),
+                           "ready": True, "instance": app.instance, "started": app.started_at,
+                           "running": app.state.running, "mode": app.mode})
+    if req.path.startswith("/api/"):
+        denied = _guard(app, req, api=True)
+        if denied:
+            return denied
+        q = parse_qs(req.query)
+        try:
+            if req.path == "/api/status":
+                return _json(200, app.status(int((q.get("since") or ["0"])[0] or 0)))
+            if req.path == "/api/settings":
+                return _json(200, settings_api.load_form(app.app_root, app.paths.base))
+            if req.path == "/api/check":
+                try:
+                    s, err = load_settings(app.app_root, app.paths.base), None
+                except ConfigError as e:
+                    s, err = None, e
+                return _json(200, {"checks": run_checks(s, err)})
+            if req.path == "/api/requirements":
+                return _json(200, app.requirements())
+            if req.path == "/api/runs":
+                return _json(200, app.runs(q))
+            if req.path == "/api/runs/detail":
+                code, body = app.run_detail((q.get("id") or [""])[0])
+                return _json(code, body)
+            if req.path == "/api/data/list":
+                return _json(200, app.data_list())
+            if req.path == "/api/data/rows":
+                code, body = app.data_rows((q.get("name") or [""])[0], q)
+                return _json(code, body)
+            if req.path == "/api/fs":
+                exts = tuple(e.lower() for e in (q.get("ext") or [".rne"])[0].split(",") if e)
+                return _json(200, settings_api.list_dir((q.get("path") or [""])[0], exts))
+        except settings_api.SettingsInputError as e:
+            return _json(400, {"error": str(e)})
+        except Exception as e:  # noqa: BLE001
+            log.exception("画面からの問い合わせで予期しないエラー: GET %s", req.path)
+            return _json(500, {"error": f"予期しないエラー: {type(e).__name__}: {e}（ログに詳細）"})
+        return _json(404, {"error": "not found"})
+    # 画面
+    denied = _guard(app, req, api=False)
+    if denied:
+        return denied
+    name = "index.html" if req.path in ("/", "/index.html") else req.path.lstrip("/")
+    target = (STATIC / name).resolve()
+    if STATIC not in target.parents or not target.is_file():
+        return _text(404, b"not found")
+    body = target.read_bytes()
+    if target.name == "index.html":
+        body = (body.decode("utf-8")
+                .replace("{{TOKEN}}", app.token)
+                .replace("{{INSTANCE}}", app.instance)
+                .replace("{{MODE}}", app.mode)
+                .replace("{{VERSION}}", f"{__version__} ({app.build})")).encode("utf-8")
+    return Response(200, body, CONTENT_TYPES.get(target.suffix, "application/octet-stream"),
+                    {"Content-Security-Policy": _PAGE_CSP})
+
+
+def _handle_post(app: "WebApp", req: Request) -> Response:
+    if req.path == "/api/bye":
+        # 画面が閉じる時の知らせ（navigator.sendBeacon はヘッダーを付けられないので、トークンは本文で受ける）
+        if not _host_ok(app, req):
+            return _text(403, b"forbidden host")
+        try:
+            data = _json_body(req)
+        except ValueError as e:
+            return _json(400, {"error": str(e)})
+        if not secrets.compare_digest(str(data.get("token") or ""), app.token):
+            return _json(403, {"error": "token"})
+        app.bye(str(data.get("tab") or ""))
+        return _json(200, {"ok": True})
+    denied = _guard(app, req, api=True)
+    if denied:
+        return denied
+    try:
+        data = _json_body(req)
+    except ValueError as e:
+        return _json(400, {"error": str(e)})
+    try:
+        if req.path == "/api/settings":
+            current = settings_api.revision(app.app_root, app.paths.base)
+            if data.get("revision") != current:
+                return _json(409, {"error": "別のタブ（または別の操作）で設定が保存されています。"
+                                            "最新を読み込んでから、もう一度変更してください。",
+                                   "revision": current})
+            rev, changes = settings_api.save_form(app.app_root, app.paths.base, data)
+            try:
+                load_settings(app.app_root, app.paths.base)
+                problems = []
+            except ConfigError as e:
+                problems = str(e).splitlines()
+            if changes:
+                log.info("設定を保存しました（画面から、%d 件の変更）:\n  %s", len(changes), "\n  ".join(changes))
+            else:
+                log.info("設定を保存しました（画面から、変更なし）")
+            logsetup.apply_settings(app.app_root, app.paths.base)
+            return _json(200, {"revision": rev, "problems": problems})
+        if req.path == "/api/rne/resolve":
+            return _json(200, app.resolve_rne(data))
+        if req.path == "/api/run":
+            only = data.get("only") or None
+            code, body = app.start_run(only, started_by=req.header("X-Tab-Id"))
+            return _json(code, body)
+        if req.path == "/api/excel/close-hidden":
+            if app.state.running:
+                return _json(409, {"error": "実行中は終了させられません（実行で使っている Excel かもしれないため）"})
+            from ..extract.winwatch import close_hidden_excel
+            return _json(200, close_hidden_excel())
+        if req.path == "/api/cancel":
+            return _json(200, app.cancel())
+        if req.path == "/api/shutdown":
+            if app.state.running and not data.get("force"):
+                return _json(409, {"error": "実行中です。中断して終了する場合は、もう一度「終了」を押してください。",
+                                   "message": "実行中です。中断して終了しますか？"})
+            app.request_shutdown("user")
+            return _json(200, {"stopping": True})
+    except settings_api.SettingsInputError as e:
+        return _json(400, {"error": str(e)})
+    except OSError as e:
+        log.exception("ファイルを保存できません: POST %s", req.path)
+        return _json(500, {"error": f"ファイルを保存できません: {e}"})
+    except Exception as e:  # noqa: BLE001
+        log.exception("画面からの操作で予期しないエラー: POST %s", req.path)
+        return _json(500, {"error": f"予期しないエラー: {type(e).__name__}: {e}（ログに詳細）"})
+    return _json(404, {"error": "not found"})
+
+
 def make_handler(app: WebApp):
+    """ブラウザ版: http.server の要求を Request にして handle() へ渡す。"""
     class Handler(BaseHTTPRequestHandler):
         server_version = "RNEConverter"
         protocol_version = "HTTP/1.1"
@@ -433,189 +667,27 @@ def make_handler(app: WebApp):
             if not self.path.startswith("/api/status"):
                 log.debug("http %s", fmt % args)
 
-        # ----- 共通 -----
-        def _host_ok(self) -> bool:
-            host = (self.headers.get("Host") or "").lower()
-            return host in (f"127.0.0.1:{app.port}", f"localhost:{app.port}")
-
-        def _send(self, code: int, body: bytes, ctype: str, extra: Optional[Dict[str, str]] = None) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            for k, v in (extra or {}).items():
+        def _respond(self, res: Response) -> None:
+            self.send_response(res.status)
+            for k, v in res.header_list():
                 self.send_header(k, v)
+            self.send_header("Content-Length", str(len(res.body)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(res.body)
 
-        def _json(self, code: int, obj: Any) -> None:
-            self._send(code, settings_api.to_json(obj), "application/json; charset=utf-8")
-
-        def _body(self) -> Dict[str, Any]:
+        def _dispatch(self, method: str) -> None:
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 2_000_000:
-                raise ValueError("送信内容が大きすぎます")
-            raw = self.rfile.read(n) if n else b"{}"
-            try:
-                data = json.loads(raw.decode("utf-8") or "{}")
-            except ValueError:
-                raise ValueError("送信内容が JSON ではありません")
-            if not isinstance(data, dict):
-                raise ValueError("送信内容の形が不正です")
-            return data
+            if n > MAX_BODY:
+                self.close_connection = True   # 本文は読まない（読み捨てると大きな送信で止まる）
+                return self._respond(_json(400, {"error": "送信内容が大きすぎます"}))
+            body = self.rfile.read(n) if n else b""
+            self._respond(handle(app, Request(method, self.path, dict(self.headers.items()), body)))
 
-        def _authorized(self) -> bool:
-            return secrets.compare_digest(self.headers.get("X-App-Token") or "", app.token)
-
-        def _guard(self, api: bool) -> bool:
-            if not self._host_ok():
-                self._send(403, b"forbidden host", "text/plain; charset=utf-8")
-                return False
-            if api and not self._authorized():
-                self._json(403, {"error": "画面の有効期限が切れました。ページを再読み込みしてください。", "reload": True})
-                return False
-            app.seen(self.headers.get("X-Tab-Id") or "")
-            return True
-
-        # ----- GET -----
         def do_GET(self) -> None:  # noqa: N802
-            u = urlparse(self.path)
-            if u.path == "/boot.js":
-                # 待機画面（file:// のページ）が <script> で読む。起動していることと画面の URL だけを返す（トークンは返さない）
-                if not self._host_ok():
-                    return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
-                info = {"rne": True, "app_id": app.app_id, "url": f"http://127.0.0.1:{app.port}/",
-                        "instance": app.instance, "version": __version__}
-                body = ("window.__rneBootProbe && window.__rneBootProbe(" + json.dumps(info, ensure_ascii=False) + ");\n")
-                return self._send(200, body.encode("utf-8"), "text/javascript; charset=utf-8")
-            if u.path == "/api/health":
-                if not self._host_ok():
-                    return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
-                return self._json(200, {"app_id": app.app_id, "version": __version__, "build": app.build,
-                                        "pid": os.getpid(), "ready": True, "instance": app.instance,
-                                        "started": app.started_at, "running": app.state.running})
-            if u.path.startswith("/api/"):
-                if not self._guard(api=True):
-                    return
-                q = parse_qs(u.query)
-                try:
-                    if u.path == "/api/status":
-                        return self._json(200, app.status(int((q.get("since") or ["0"])[0] or 0)))
-                    if u.path == "/api/settings":
-                        return self._json(200, settings_api.load_form(app.app_root, app.paths.base))
-                    if u.path == "/api/check":
-                        try:
-                            s, err = load_settings(app.app_root, app.paths.base), None
-                        except ConfigError as e:
-                            s, err = None, e
-                        return self._json(200, {"checks": run_checks(s, err)})
-                    if u.path == "/api/requirements":
-                        return self._json(200, app.requirements())
-                    if u.path == "/api/runs":
-                        return self._json(200, app.runs(q))
-                    if u.path == "/api/runs/detail":
-                        code, body = app.run_detail((q.get("id") or [""])[0])
-                        return self._json(code, body)
-                    if u.path == "/api/data/list":
-                        return self._json(200, app.data_list())
-                    if u.path == "/api/data/rows":
-                        code, body = app.data_rows((q.get("name") or [""])[0], q)
-                        return self._json(code, body)
-                    if u.path == "/api/fs":
-                        exts = tuple(e.lower() for e in (q.get("ext") or [".rne"])[0].split(",") if e)
-                        return self._json(200, settings_api.list_dir((q.get("path") or [""])[0], exts))
-                except settings_api.SettingsInputError as e:
-                    return self._json(400, {"error": str(e)})
-                except Exception as e:  # noqa: BLE001
-                    log.exception("画面からの問い合わせで予期しないエラー: GET %s", u.path)
-                    return self._json(500, {"error": f"予期しないエラー: {type(e).__name__}: {e}（ログに詳細）"})
-                return self._json(404, {"error": "not found"})
-            # 画面
-            if not self._guard(api=False):
-                return
-            name = "index.html" if u.path in ("/", "/index.html") else u.path.lstrip("/")
-            target = (STATIC / name).resolve()
-            if STATIC not in target.parents or not target.is_file():
-                return self._send(404, b"not found", "text/plain; charset=utf-8")
-            body = target.read_bytes()
-            if target.name == "index.html":
-                body = (body.decode("utf-8")
-                        .replace("{{TOKEN}}", app.token)
-                        .replace("{{INSTANCE}}", app.instance)
-                        .replace("{{VERSION}}", f"{__version__} ({app.build})")).encode("utf-8")
-            self._send(200, body, CONTENT_TYPES.get(target.suffix, "application/octet-stream"),
-                       {"Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
-                                                   "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"})
+            self._dispatch("GET")
 
-        # ----- POST -----
         def do_POST(self) -> None:  # noqa: N802
-            u = urlparse(self.path)
-            if u.path == "/api/bye":
-                # 画面が閉じる時の知らせ（navigator.sendBeacon はヘッダーを付けられないので、トークンは本文で受ける）
-                if not self._host_ok():
-                    return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
-                try:
-                    data = self._body()
-                except ValueError as e:
-                    return self._json(400, {"error": str(e)})
-                if not secrets.compare_digest(str(data.get("token") or ""), app.token):
-                    return self._json(403, {"error": "token"})
-                app.bye(str(data.get("tab") or ""))
-                return self._json(200, {"ok": True})
-            if not self._guard(api=True):
-                return
-            try:
-                data = self._body()
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
-            try:
-                if u.path == "/api/settings":
-                    current = settings_api.revision(app.app_root, app.paths.base)
-                    if data.get("revision") != current:
-                        return self._json(409, {"error": "別のタブ（または別の操作）で設定が保存されています。"
-                                                         "最新を読み込んでから、もう一度変更してください。",
-                                                "revision": current})
-                    rev, changes = settings_api.save_form(app.app_root, app.paths.base, data)
-                    try:
-                        load_settings(app.app_root, app.paths.base)
-                        problems = []
-                    except ConfigError as e:
-                        problems = str(e).splitlines()
-                    if changes:
-                        log.info("設定を保存しました（画面から、%d 件の変更）:\n  %s", len(changes), "\n  ".join(changes))
-                    else:
-                        log.info("設定を保存しました（画面から、変更なし）")
-                    logsetup.apply_settings(app.app_root, app.paths.base)
-                    return self._json(200, {"revision": rev, "problems": problems})
-                if u.path == "/api/rne/resolve":
-                    return self._json(200, app.resolve_rne(data))
-                if u.path == "/api/run":
-                    only = data.get("only") or None
-                    code, body = app.start_run(only, started_by=self.headers.get("X-Tab-Id", ""))
-                    return self._json(code, body)
-                if u.path == "/api/excel/close-hidden":
-                    if app.state.running:
-                        return self._json(409, {"error": "実行中は終了させられません（実行で使っている Excel かもしれないため）"})
-                    from ..extract.winwatch import close_hidden_excel
-                    return self._json(200, close_hidden_excel())
-                if u.path == "/api/cancel":
-                    return self._json(200, app.cancel())
-                if u.path == "/api/shutdown":
-                    if app.state.running and not data.get("force"):
-                        return self._json(409, {"error": "実行中です。中断して終了する場合は、もう一度「終了」を押してください。"})
-                    app.request_shutdown("user")
-                    return self._json(200, {"stopping": True})
-            except settings_api.SettingsInputError as e:
-                return self._json(400, {"error": str(e)})
-            except OSError as e:
-                log.exception("ファイルを保存できません: POST %s", u.path)
-                return self._json(500, {"error": f"ファイルを保存できません: {e}"})
-            except Exception as e:  # noqa: BLE001
-                log.exception("画面からの操作で予期しないエラー: POST %s", u.path)
-                return self._json(500, {"error": f"予期しないエラー: {type(e).__name__}: {e}（ログに詳細）"})
-            return self._json(404, {"error": "not found"})
+            self._dispatch("POST")
 
     return Handler
 
@@ -677,8 +749,31 @@ def serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[b
 
 
 def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[bool],
-           port: Optional[int], ready: Optional[threading.Event], holder: Optional[Dict[str, Any]],
-           replaced: bool = False) -> int:
+           port: Optional[int], ready: Optional[threading.Event], holder: Optional[Dict[str, Any]]) -> int:
+    """ブラウザ版とデスクトップ版の排他（instance.lock）を通してから、画面のサーバーを立てる。"""
+    inst = instance.InstanceLock(paths.runtime)
+    if not inst.acquire("browser"):
+        other = instance.holder(paths.runtime) or {}
+        web_running = (paths.runtime / "web.lock").exists()
+        if other.get("kind") == "desktop" or (not other and not web_running):
+            # デスクトップ版が動いている（印がまだ無いのは、デスクトップ版が起動している最中）
+            front = instance.bring_to_front(int(other.get("pid", 0) or 0))
+            msg = ("デスクトップ版の RNE Converter が動いています" + ("（窓を前に出しました）" if front else "")
+                   + "。ブラウザ版は起動しません。デスクトップ版の窓を使ってください。")
+            log.warning("%s（pid=%s）", msg, other.get("pid", "?"))
+            bootstate.write("デスクトップ版が動いています", 100, error=msg, directory=paths.runtime)
+            return 5
+        # 握っているのはブラウザ版 → 今までどおり、開いている画面を表示する（web.lock の手順）
+        return _serve_inner(app_root, paths, app_id, open_browser, port, ready, holder)
+    try:
+        return _serve_inner(app_root, paths, app_id, open_browser, port, ready, holder)
+    finally:
+        inst.release()
+
+
+def _serve_inner(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[bool],
+                 port: Optional[int], ready: Optional[threading.Event], holder: Optional[Dict[str, Any]],
+                 replaced: bool = False) -> int:
     cfg = _server_settings(app_root)
     if open_browser is None:
         open_browser = cfg["open_browser"]
@@ -704,7 +799,7 @@ def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[
                     break
             if not health and _end_unresponsive(paths, "起動"):
                 bootstate.write("応答しない前回の画面を終了しました。起動し直しています", 45, directory=paths.runtime)
-                return _serve(app_root, paths, app_id, open_browser, port, ready, holder, replaced=True)
+                return _serve_inner(app_root, paths, app_id, open_browser, port, ready, holder, replaced=True)
         mine = buildinfo.current()
         if health and health.get("build") != mine and not health.get("running"):
             # フォルダを新しい版に入れ替えた後、古い版の画面が残っている。そのまま開くと古いコードで試すことになるので、
@@ -713,7 +808,7 @@ def _serve(app_root: Path, paths: AppPaths, app_id: str, open_browser: Optional[
                         health.get("build"), mine)
             bootstate.write("古い版の画面を終了しています", 40, directory=paths.runtime)
             if _request_shutdown(url) and _wait_lock_free(paths.runtime, "web.lock", 20):
-                return _serve(app_root, paths, app_id, open_browser, port, ready, holder, replaced=True)
+                return _serve_inner(app_root, paths, app_id, open_browser, port, ready, holder, replaced=True)
             log.error("古い版の画面を終了できませんでした。そのまま開きます")
         elif health and health.get("build") != mine:
             log.warning("動いている画面は古い版ですが、実行中のため入れ替えません。終わってから起動し直してください")
@@ -863,7 +958,13 @@ def _wait_lock_free(runtime: Path, name: str, timeout: float) -> bool:
 
 
 def stop_running(paths: AppPaths, app_id: str) -> int:
-    """stop.bat から。起動中のサーバーに正常終了を頼む（基盤仕様書 2.8: まずアプリ自身に終了を要求）。"""
+    """stop.bat から。起動中のサーバーに正常終了を頼む（基盤仕様書 2.8: まずアプリ自身に終了を要求）。
+
+    デスクトップ版が動いていれば、そちらに終了を頼む（ポートが無いので、runtime の stop_request.json で伝える）。
+    """
+    other = instance.holder(paths.runtime)
+    if other and other.get("kind") == "desktop":
+        return _stop_desktop(paths, other)
     info_file = paths.runtime / "server.json"
     try:
         info = json.loads(info_file.read_text(encoding="utf-8"))
@@ -889,4 +990,26 @@ def stop_running(paths: AppPaths, app_id: str) -> int:
             log.info("画面を終了しました")
             return 0
     log.warning("終了を要求しましたが、まだ終わっていません（実行中の処理を止めています）")
+    return 1
+
+
+def _stop_desktop(paths: AppPaths, info: Dict[str, Any], wait_sec: float = 30.0) -> int:
+    """デスクトップ版に終了を頼む。応答しなければ exe を止める（exe の子の Python も OS がまとめて止める）。"""
+    pid = int(info.get("pid", 0) or 0)
+    log.info("デスクトップ版（pid=%d）に終了を頼みます", pid)
+    instance.request_stop(paths.runtime, pid)
+    t0 = time.time()
+    while time.time() - t0 < wait_sec:
+        if not same_process(info):
+            log.info("デスクトップ版を終了しました")
+            return 0
+        time.sleep(0.5)
+    log.warning("デスクトップ版が %d 秒たっても終わらないため、止めます（pid=%d）", int(wait_sec), pid)
+    if same_process(info):
+        kill_pid(pid)
+    for _ in range(50):
+        if not same_process(info):
+            return 0
+        time.sleep(0.1)
+    log.error("デスクトップ版（pid=%d）を止められませんでした", pid)
     return 1

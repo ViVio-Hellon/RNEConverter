@@ -380,6 +380,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--web", action="store_true", help="ブラウザで画面を開く（引数なしの既定）")
     ap.add_argument("--no-browser", action="store_true", help="--web でブラウザを自動で開かない")
     ap.add_argument("--stop", action="store_true", help="起動中の画面（サーバー）を終了させる")
+    ap.add_argument("--bridge", action="store_true", help="デスクトップ版（RNEConverter.exe）から起動される（ポートを使わない）")
     ap.add_argument("--run", action="store_true", help="画面を出さずにすぐ実行する（コンソール）")
     ap.add_argument("--gui", action="store_true", help="旧画面（tkinter）を開く")
     ap.add_argument("--ui", action="store_true", help="すぐ実行し、進捗だけを tkinter の窓で表示する")
@@ -399,6 +400,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         log.info("以前の場所（%%LOCALAPPDATA%%）から写しました: %s", "、".join(migrated))
 
     app_id = _read_app_id(app_root)
+    if args.bridge:
+        return _bridge(app_root, paths, app_id)
     if args.stop:
         from .web.server import stop_running
         return stop_running(paths, app_id)
@@ -433,6 +436,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 3
     except Exception:  # noqa: BLE001
         log.exception("予期しないエラー")
+        return 1
+
+
+def _bridge(app_root: Path, paths: AppPaths, app_id: str) -> int:
+    """デスクトップ版。標準出力は start_app.py が最初に守ってある（app/bridge_io.py）。"""
+    import os
+    from . import bridge_io
+    from .web.bridge import fatal, serve_bridge
+    writer = bridge_io.FrameWriter(bridge_io.protect_stdout())
+    try:
+        return serve_bridge(app_root, paths, app_id, sys.stdin.buffer, writer, token=os.environ.get("RNE_APP_TOKEN", ""))
+    except Exception as e:  # noqa: BLE001 - 理由を窓に出す
+        log.exception("デスクトップ版を起動できませんでした")
+        fatal(writer, f"起動中に予期しないエラー: {type(e).__name__}: {e}", "ログを確認してください。", str(paths.logs))
         return 1
 
 
