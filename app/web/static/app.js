@@ -12,6 +12,8 @@
   const $ = (id) => document.getElementById(id);
   const meta = (n) => (document.querySelector(`meta[name="${n}"]`) || {}).content || "";
   const TOKEN = meta("app-token");
+  // デスクトップ版（RNEConverter.exe の窓）か、ブラウザ版（Start.vbs）か
+  const DESKTOP = meta("app-mode") === "desktop";
   const INSTANCE = meta("app-instance");
   const TAB_ID = Math.random().toString(36).slice(2, 10);
 
@@ -710,9 +712,14 @@
       const conn = $("conn"); conn.className = "conn conn-bad"; conn.textContent = "切断";
       if (e && e.serverGone && st.connFails >= 4) {
         // しばらく試してもツールが応答しない = ツールが終わっている。画面からは起動できないので、起動のしかたを出す
-        showBanner("ツールが終了しています（PC の再起動・長いスリープ・画面を閉じた後など）。Start.vbs をもう一度ダブルクリックして起動してください。"
-          + "起動すれば、この画面は自動でつながります（新しく開いた画面を使っても構いません）。", "err",
-          [["今すぐ再接続", () => poll(true)]]);
+        if (DESKTOP) {
+          showBanner("ツールの処理が止まりました。この窓を閉じて、RNEConverter.exe をもう一度開いてください。", "err",
+            [["今すぐ再接続", () => poll(true)]]);
+        } else {
+          showBanner("ツールが終了しています（PC の再起動・長いスリープ・画面を閉じた後など）。Start.vbs をもう一度ダブルクリックして起動してください。"
+            + "起動すれば、この画面は自動でつながります（新しく開いた画面を使っても構いません）。", "err",
+            [["今すぐ再接続", () => poll(true)]]);
+        }
       } else {
         showBanner("ツール（サーバー）に接続できません。PC がスリープから戻った直後かもしれません。再接続を試みています…", "err",
           [["今すぐ再接続", () => poll(true)]]);
@@ -729,6 +736,7 @@
   window.addEventListener("pageshow", (ev) => { if (ev.persisted) poll(true); });
   // 画面を閉じた（または別のページへ移った）ことをツールに知らせる。全部閉じたら、ツールは少し待って終わる
   window.addEventListener("pagehide", () => {
+    if (DESKTOP) return;   // デスクトップ版は窓を閉じたら終わる（知らせは要らない）
     try {
       navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: TAB_ID })], { type: "application/json" }));
     } catch (_) { /* 知らせられなくても、ツールは長く待ってから終わる */ }
@@ -775,7 +783,8 @@
   }));
 
   // ---------------- 終了 ----------------
-  $("btn-shutdown").addEventListener("click", async () => {
+  // 画面の「終了」と、デスクトップ版の窓の ×（exe が呼ぶ）は、同じ確認を通る
+  async function shutdownFlow() {
     if (isDirty() && !window.confirm("保存していない設定の変更があります。破棄して終了しますか？")) return;
     let r = await api("/api/shutdown", { method: "POST", body: {} });
     if (r.status === 409) {
@@ -783,12 +792,21 @@
       r = await api("/api/shutdown", { method: "POST", body: { force: true } });
     }
     if (r.ok) {
-      clearTimeout(pollTimer); st.form = null;
+      clearTimeout(pollTimer); st.form = null; window.onbeforeunload = null;
       document.querySelector("main").textContent = "";
-      showBanner("ツールを終了しました。このタブは閉じてかまいません。もう一度使う時は Start.vbs を実行してください。", "warn", []);
+      showBanner(DESKTOP ? "ツールを終了しています…（窓は自動で閉じます）"
+        : "ツールを終了しました。このタブは閉じてかまいません。もう一度使う時は Start.vbs を実行してください。", "warn", []);
       $("conn").className = "conn conn-bad"; $("conn").textContent = "終了";
     }
-  });
+  }
+  $("btn-shutdown").addEventListener("click", shutdownFlow);
+  if (DESKTOP) {
+    // 窓の × が押された（exe から呼ばれる）。受け取ったことを先に返し、画面で確認する
+    window.__rneCloseRequested = () => {
+      try { window.__TAURI__.core.invoke("close_ack"); } catch (_) { /* 返せなければ exe が自分で確かめる */ }
+      shutdownFlow();
+    };
+  }
 
   window.addEventListener("unhandledrejection", (ev) => {
     const e = ev.reason;

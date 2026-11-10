@@ -30,6 +30,8 @@ log = logging.getLogger("rneconverter.web")
 # 同時に捌く要求の数（画面は「操作 + 1 秒ごとの状態 + 静的ファイル」を同時に出す）
 WORKERS = 8
 STOP_POLL_SEC = 1.0
+# 最初の 1 回だけログに残す（窓に画面が出た・画面の JS がつながった ことの記録。scripts/desktop_smoke.py が見る）
+FIRST = {"/": "窓に画面を表示しました", "/api/status": "画面がツールにつながりました（状態の問い合わせ）"}
 
 
 def exe_pid() -> int:
@@ -78,6 +80,7 @@ def serve_bridge(app_root: Path, paths: AppPaths, app_id: str, reader: BinaryIO,
 
     threading.Thread(target=watch_stop, name="stop-watch", daemon=True).start()
     pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="bridge")
+    seen: set = set()
 
     def answer(head: dict, body: bytes) -> None:
         path = str(head.get("path") or "/")
@@ -95,6 +98,9 @@ def serve_bridge(app_root: Path, paths: AppPaths, app_id: str, reader: BinaryIO,
             writer.write({"id": head.get("id"), "status": status, "headers": hdrs}, data)
         except OSError:
             pass   # exe が先に終わった
+        if status == 200 and path in FIRST and path not in seen:
+            seen.add(path)
+            log.info(FIRST[path])
 
     log.info("デスクトップ版の画面を開始しました（ポートは使いません。pid=%d、窓の pid=%s）", os.getpid(), me or "?")
     writer.event("started")

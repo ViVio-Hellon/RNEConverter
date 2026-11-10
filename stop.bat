@@ -1,5 +1,5 @@
 @echo off
-rem stop.bat - ask the running RNE Converter screen (server) to exit. Running work is cancelled.
+rem stop.bat - ask the running RNE Converter (browser version or desktop RNEConverter.exe) to exit. Running work is cancelled.
 setlocal
 cd /d "%~dp0"
 set PY=python

@@ -25,7 +25,8 @@ Python (標準ライブラリ)
 
 ```
 RNEConverter/
-├─ Start.vbs            通常起動（コンソール非表示、tkinter の進捗窓）
+├─ RNEConverter.exe     デスクトップ版（GitHub Actions が作る。ポートを使わない。docs/03_デスクトップ版.md）
+├─ Start.vbs            ブラウザ版の起動（予備。デスクトップ版と同時には動かない）
 ├─ start.bat            診断起動（コンソール表示、引数をそのまま渡す）
 ├─ start_app.py         Python 側の起動開始点
 ├─ app/
@@ -44,7 +45,9 @@ RNEConverter/
 │  ├─ backup_list.json  旧 Ms1（バックアップ定義）
 │  └─ credentials.example.json
 ├─ rne/                 RNE ファイル置き場（git 管理外）
+├─ src-tauri/          デスクトップ版の外枠（Rust / Tauri）
 ├─ tools/accdb_to_sqlite.py   既存 accdb → sqlite3 の移行・検証
+├─ tools/desktop_smoke.py     デスクトップ版を起動して確かめる
 ├─ tests/               単体テスト（python -m unittest discover -s tests -t .）
 └─ docs/                解析ドキュメント
 ```
@@ -67,7 +70,15 @@ RNEConverter/
    - `config/credentials.example.json` を `<データの場所>\config\credentials.json` にコピーして値を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）
 5. `start.bat --check-config` で設定を検証する。
 
-## 実行（ブラウザの画面）
+## 実行（デスクトップ版）
+
+- `RNEConverter.exe` をダブルクリック → 窓がすぐ出て、ブラウザ版と同じ画面が開く。**ポートを使いません**（127.0.0.1 で待ち受けない）。
+- 終了は窓の × か「ツールを終了」。実行中・保存していない設定があれば確かめる。`stop.bat` でも終わる。
+- **ブラウザ版とデスクトップ版は同時に動きません。** 後から開いた方は起動せず、理由を出します。
+- WebView2 が入っていない PC など、デスクトップ版が開かない時はブラウザ版（下）を使う。
+- 作り・確かめ方・配り方は `docs/03_デスクトップ版.md`。
+
+## 実行（ブラウザの画面・予備）
 
 - 通常: `Start.vbs` をダブルクリック → すぐに**起動の待機画面**が開き、段階（Python の起動 → アプリの読み込み → 設定の確認 → 画面の準備 → 接続の確認）と進み具合のバー、経過秒数が出る。準備ができたら自動で画面（`http://127.0.0.1:8741/`）に移る。起動できない時は理由とログの場所を表示する。
   - **実行タブ**: いまの設定の要約、実行前の確認（RNE が見つかるか、配布先に書けるか、認証が登録済みか）、実行・中断、全体と現在処理の進捗、RNE ごとの状態、前回の結果。

@@ -584,8 +584,12 @@ def _handle_get(app: "WebApp", req: Request) -> Response:
                 .replace("{{INSTANCE}}", app.instance)
                 .replace("{{MODE}}", app.mode)
                 .replace("{{VERSION}}", f"{__version__} ({app.build})")).encode("utf-8")
+    csp = _PAGE_CSP
+    if app.mode == "desktop":
+        # 窓（exe）とのやりとり（Tauri の ipc）だけを足す。ネットワークは通らない
+        csp = csp.replace("connect-src 'self'", "connect-src 'self' ipc: http://ipc.localhost")
     return Response(200, body, CONTENT_TYPES.get(target.suffix, "application/octet-stream"),
-                    {"Content-Security-Policy": _PAGE_CSP})
+                    {"Content-Security-Policy": csp})
 
 
 def _handle_post(app: "WebApp", req: Request) -> Response:

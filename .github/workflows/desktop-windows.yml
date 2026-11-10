@@ -1,0 +1,57 @@
+# デスクトップ版（Windows）を作って確かめる
+#
+# 作るもの: RNEConverter.exe（成果物 "RNEConverter-windows" から取れる）。
+# 配るときは、ツールのフォルダの直下（Start.vbs と同じ場所）に置く。Python は同梱しない（各 PC の Python を使う）。
+#
+# 確かめること（Windows の上で）:
+#   - Python の試験（標準ライブラリだけ。追加の部品は入れない）
+#   - Rust の試験
+#   - 作った exe を本当に起動し、画面が Python につながること・どのプロセスもポートで待ち受けないこと・
+#     ブラウザ版と同時に動かないこと・stop.bat で exe も Python も残らないこと（tools/desktop_smoke.py）
+name: デスクトップ版（Windows）
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  python-tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Python の試験
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python -m unittest discover -s tests -t .
+
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Rust の試験
+        working-directory: src-tauri
+        run: cargo test --release
+      - name: exe を作る
+        working-directory: src-tauri
+        run: cargo build --release
+      - name: 作った exe を起動して確かめる
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/desktop_smoke.py --exe src-tauri/target/release/RNEConverter.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RNEConverter-windows
+          path: src-tauri/target/release/RNEConverter.exe
+          if-no-files-found: error
