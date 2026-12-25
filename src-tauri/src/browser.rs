@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 
 const LOG: &str = "rneconverter.web";
 
+type Slot = Arc<Mutex<Option<Arc<App>>>>;
+
 #[derive(Default, Clone)]
 pub struct Opts {
     /// None なら設定（server.open_browser）に従う
@@ -30,7 +32,7 @@ pub struct Opts {
     pub port: Option<u16>,
     pub build: Option<String>,
     /// 起動したら App を渡す（試験用）
-    pub ready: Option<Arc<Mutex<Option<Arc<App>>>>>,
+    pub ready: Option<Slot>,
 }
 
 /// 待機画面（Start.vbs から）。起動に時間がかかる時・起動できない時に、理由と進み具合が見えるようにする
@@ -202,7 +204,7 @@ fn listen(p: &AppPaths, o: &Opts, cfg: web::ServerCfg, open: bool, lock: Held) -
 }
 
 /// 実際に応答してからブラウザを開く
-fn after_start(p: AppPaths, url: String, open: bool, ready: Option<(Arc<Mutex<Option<Arc<App>>>>, Arc<App>)>) {
+fn after_start(p: AppPaths, url: String, open: bool, ready: Option<(Slot, Arc<App>)>) {
     std::thread::spawn(move || {
         boot(&p, "接続を確認しています", 90);
         let ok = (0..50).any(|i| {

@@ -122,7 +122,7 @@ impl App {
                 json!({"rne": name, "path": p, "exists": state == "ok", "state": state})
             })
             .collect();
-        json!({"rne_dir": dir, "items": items})
+        json!({"rne_dir": if dir.as_os_str().is_empty() { Path::new(".") } else { &dir }, "items": items})
     }
 
     // ---------- 履歴（実行記録・なぜなぜ） ----------

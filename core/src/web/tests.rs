@@ -362,7 +362,7 @@ fn 一部の失敗を履歴となぜなぜで辿れる() {
     assert_eq!(t1.get("/api/runs/detail?id=../../etc/passwd").0, 400);
     assert_eq!(t1.get("/api/runs/detail?id=20200101-000000-NOPC").0, 404);
     // 詳しい記録のファイルだけが無くなったら、一覧の要約で見せる
-    std::fs::remove_dir_all(b.app.paths.logs.join("runs")).unwrap();
+    std::fs::remove_dir_all(b.app.paths.logs.join("runs").join(&id[..6])).unwrap();
     let (code, d) = t1.get(&format!("/api/runs/detail?id={id}"));
     assert_eq!(code, 200, "{d}");
     assert!(d["record"]["summary_only"].as_str().unwrap().contains("要約だけ"));

@@ -54,7 +54,7 @@ pub fn build_database(db_path: &Path, spec: &Spec, rows: &[Vec<Cell>], progress:
     // RNE の列が変わって鍵の列が無くなっても、出力そのものは止めない（索引だけ付けない）
     let (keys, missing): (Vec<&String>, Vec<&String>) = spec.key_columns.iter().partition(|c| spec.columns.contains(c));
     if !missing.is_empty() {
-        log::warn!(target: LOG, "key_columns の列が無いため索引を作りません: {missing:?}");
+        log::warn!(target: LOG, "key_columns の列が無いため索引を作りません: {}", crate::pyfmt::py_repr(&json!(missing)));
     }
     let mut conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_secs(30))?;

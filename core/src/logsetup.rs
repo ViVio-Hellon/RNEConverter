@@ -425,7 +425,7 @@ pub fn setup(p: &AppPaths, console: bool) -> std::io::Result<()> {
     install_crash_hooks(&p.logs);
     let exe = std::env::current_exe().unwrap_or_default();
     log::info!(target: LOG, "=== start pid={} 版={}（{}） exe={} pc={} user={}", std::process::id(), buildinfo::VERSION, buildinfo::current(), exe.display(), host_name(), user_name());
-    log::info!(target: LOG, "app_root={} cwd={} log_dir={} keep_days={} debug={}", p.root.display(), std::env::current_dir().unwrap_or_default().display(), cfg.dir.display(), cfg.keep_days, cfg.debug);
+    log::info!(target: LOG, "app_root={} cwd={} log_dir={} keep_days={} debug={}", p.root.display(), std::env::current_dir().unwrap_or_default().display(), cfg.dir.display(), cfg.keep_days, if cfg.debug { "True" } else { "False" });
     // 古いログを消すのは、このツールの、この端末のものだけ。前の場所・前の名前のログは消さない（読むだけ）
     let folders = vec![cfg.dir, p.logs.clone()];
     std::thread::spawn(move || cleanup_old(&folders, cfg.keep_days, &host_name()));

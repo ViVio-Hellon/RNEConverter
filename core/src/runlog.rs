@@ -39,17 +39,24 @@ const MAX_EVENTS: usize = 4000;
 static RUN_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]{8}-[0-9]{6}(?:_[0-9]+)?-[A-Za-z0-9_-]{1,40}$").unwrap());
 
 /// 例: 20261001-091503-PC123（同じ秒に 2 回目なら 20261001-091503_2-PC123）
-pub fn new_run_id() -> String {
+/// 前回の実行（last_run: 同じ PC の別の起動の分も含む）と同じ秒なら、番号を進める（記録を上書きしないため）
+pub fn new_run_id(last_run: &str) -> String {
     static LAST: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
     let base = local(now()).format("%Y%m%d-%H%M%S").to_string();
-    let mut last = LAST.lock().unwrap();
-    if last.0 == base {
-        last.1 += 1;
-    } else {
-        *last = (base.clone(), 1);
-    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let here = if last.0 == base { last.1 } else { 0 };
+    let before = match last_run.strip_prefix(&base) {
+        Some(r) => r.strip_prefix('_').and_then(|r| r.split('-').next()).and_then(|n| n.parse().ok()).unwrap_or(1),
+        None => 0,
+    };
+    *last = (base.clone(), here.max(before) + 1);
     let n = if last.1 > 1 { format!("_{}", last.1) } else { String::new() };
     format!("{base}{n}-{}", host_name())
+}
+
+/// 設定に書いたとおり、整数は整数のまま（3.0 ではなく 3）
+fn whole(f: f64) -> Value {
+    if f.fract() == 0.0 && f.abs() < 1e15 { json!(f as i64) } else { json!(f) }
 }
 
 fn head(s: &str, n: usize) -> String {
@@ -74,7 +81,7 @@ pub fn settings_snapshot(s: &Settings) -> Value {
         "output.write_sqlite": out.write_sqlite, "output.also_write_csv": out.also_write_csv,
         "output.also_write_parquet": out.also_write_parquet,
         "output.write_pointer": out.write_pointer, "output.csv_encoding": out.csv_encoding,
-        "output.replace_retries": out.replace_retries, "output.replace_wait_sec": out.replace_wait_sec,
+        "output.replace_retries": out.replace_retries, "output.replace_wait_sec": whole(out.replace_wait_sec),
         "lock.share_lock": s.lock.share_lock,
         "credentials.registered": !s.credentials.id.is_empty() && !s.credentials.pass.is_empty(),
         "rne_list": s.rne_list.iter().map(|r| json!({"output": r.output, "rne": r.rne, "enabled": r.enabled})).collect::<Vec<_>>(),
@@ -186,7 +193,9 @@ fn status(i: &Obj) -> &str {
 
 impl RunRecorder {
     pub fn start(trigger: &str, started_by: &str, s: &Settings, work: &Path) -> Arc<Self> {
-        let (run_id, t0) = (new_run_id(), now());
+        let last = work.parent().and_then(|b| std::fs::read(b.join("runtime").join("last_run.json")).ok());
+        let last: Value = last.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        let (run_id, t0) = (new_run_id(last["run_id"].as_str().unwrap_or("")), now());
         let rec = json!({
             "schema": SCHEMA, "run_id": run_id, "host": host_name(), "user": user_name(),
             "version": buildinfo::VERSION, "build": buildinfo::current(), "trigger": trigger, "started_by": started_by,
@@ -545,4 +554,21 @@ pub fn prune_runs(folder: &Path, limit: f64, host: &str) -> usize {
     }
     let _ = std::fs::remove_dir(&runs);
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 同じ秒に始めても番号が重ならない() {
+        let a = new_run_id("");
+        let head = &a[..15];
+        let b = new_run_id(&format!("{head}_7-PC")); // 別の起動がこの秒に 7 回目まで使った
+        if let Some(r) = b.strip_prefix(head) {
+            assert!(r[1..].split('-').next().unwrap().parse::<u32>().unwrap() >= 8, "{b}");
+        }
+        assert_ne!(b, new_run_id(&b));
+        assert!(RUN_ID_RE.is_match(&b));
+    }
 }

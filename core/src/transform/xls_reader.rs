@@ -48,11 +48,11 @@ fn f64_at(d: &[u8], off: usize) -> Result<f64> {
 }
 
 fn u32s(d: &[u8]) -> Vec<u32> {
-    d.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+    d.as_chunks().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
-fn utf16(d: &[u8]) -> String {
-    String::from_utf16_lossy(&d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+fn utf16(d: &[u8]) -> Result<String> {
+    String::from_utf16(&d.as_chunks().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).map_err(|_| bad("文字が壊れています"))
 }
 
 fn latin1(d: &[u8]) -> String {
@@ -122,7 +122,7 @@ fn ole_stream(data: &[u8], names: &[&str]) -> Result<Vec<u8>> {
         .map(|e| {
             let len = (u16::from_le_bytes([e[0x40], e[0x41]]) as usize).saturating_sub(2).min(64);
             let at = |o: usize| u32::from_le_bytes(e[o..o + 4].try_into().unwrap());
-            (utf16(&e[..len]), e[0x42], at(0x74), at(0x78))
+            (utf16(&e[..len]).unwrap_or_default(), e[0x42], at(0x74), at(0x78))
         })
         .collect();
     let root = entries.first().ok_or_else(|| bad("ファイルが壊れています（ディレクトリが空）"))?;
@@ -193,7 +193,7 @@ impl Segments<'_> {
             }
             let n = cch.min(avail);
             let raw = &p[self.pos..self.pos + n * width];
-            out.push_str(&if high { utf16(raw) } else { latin1(raw) });
+            out.push_str(&if high { utf16(raw)? } else { latin1(raw) });
             self.pos += n * width;
             cch -= n;
         }
@@ -209,7 +209,7 @@ fn unicode_string(d: &[u8], off: usize, len_bytes: usize) -> Result<String> {
     let high = d.get(off).ok_or_else(cut)? & 1 == 1;
     let start = off + 1;
     let raw = &d[start.min(d.len())..(start + cch * if high { 2 } else { 1 }).min(d.len())];
-    Ok(if high { utf16(raw) } else { latin1(raw) })
+    Ok(if high { utf16(raw)? } else { latin1(raw) })
 }
 
 fn parse_sst(parts: Vec<&[u8]>) -> Result<Vec<String>> {

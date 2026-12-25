@@ -49,6 +49,9 @@ impl Phase {
 /// RNE ごとの進み具合。平均を全体にする（生成を並べて走らせても逆戻りしない）
 pub type Fractions = Mutex<HashMap<usize, f64>>;
 
+/// 段階が変わった・進んだ時に呼ぶ（出力名・段階・説明）
+pub type OnPhase = Arc<dyn Fn(&str, Phase, &str) + Send + Sync>;
+
 /// 1 本の RNE の中で、段階ごとの % を全体 % に写す小道具
 #[derive(Clone)]
 pub struct Scope {
@@ -58,7 +61,7 @@ pub struct Scope {
     pub total: usize,
     pub name: String,
     /// 実行記録へ「いまどの段階か」を知らせる（失敗した段階を残すため）
-    pub on_phase: Arc<dyn Fn(&str, Phase, &str) + Send + Sync>,
+    pub on_phase: OnPhase,
 }
 
 impl Scope {
