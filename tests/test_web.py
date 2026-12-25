@@ -281,6 +281,18 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(code, 202)
         self.assertEqual(self.wait_done(self.tab1)["job_id"], 2)
 
+    def test_run_only_chosen(self):
+        for bad in ([], ["無い"], "A", [1]):
+            code, r = self.tab1.call("/api/run", body={"only": bad})
+            self.assertEqual(code, 400, bad)
+            self.assertNotIn("checks", r)
+        self.assertEqual(list(self.share.iterdir()), [])
+        code, _ = self.tab1.call("/api/run", body={"only": ["B"]})
+        self.assertEqual(code, 202)
+        s = self.wait_done(self.tab1)
+        self.assertEqual({i["name"]: i["status"] for i in s["items"]}, {"B": "ok"})
+        self.assertEqual({p.name.split(".")[0] for p in self.share.iterdir()}, {"B"})
+
     def test_history_and_why_analysis(self):
         # B の TSV を消して失敗させる
         (self.root / "rne" / "B.tsv").unlink()

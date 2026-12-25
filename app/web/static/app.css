@@ -87,7 +87,12 @@ main{max-width:1100px;margin:0 auto;padding:16px 20px 90px}
 .items{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
 .items th,.items td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .items th{color:var(--muted);font-weight:400;font-size:12px}
-.items td:first-child{font-family:Consolas,"BIZ UDGothic",monospace;white-space:nowrap}
+.items .c-pick{width:28px;padding-right:0}
+.items .c-pick input{margin:2px 0 0;cursor:pointer}
+.items .c-pick input:disabled{cursor:default}
+.items label{cursor:pointer}
+.items tr.off td{color:var(--muted)}
+.items .c-name{font-family:Consolas,"BIZ UDGothic",monospace;white-space:nowrap}
 .st{font-size:11px;border-radius:999px;border:1px solid;padding:0 8px;white-space:nowrap}
 .st-waiting{color:var(--muted);border-color:var(--line)}
 .st-running{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent)}

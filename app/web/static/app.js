@@ -302,7 +302,53 @@
   $("btn-req-edit").addEventListener("click", () => selectTab("settings"));
 
   // ---------------- 実行タブ ----------------
-  function renderSummary() { /* 入力と出力（loadReq）に置き換えた */ }
+  // 作るファイルの選択。覚えるのは「外した名前」だけ（あとで足した RNE は、はじめから選ばれた状態になる）
+  const PICK_KEY = "rne-unpicked";
+  let unpicked = new Set();
+  try { const v = JSON.parse(localStorage.getItem(PICK_KEY) || "[]"); if (Array.isArray(v)) unpicked = new Set(v); } catch (_) { /* 覚えられなくても使える */ }
+  function savePick() { try { localStorage.setItem(PICK_KEY, JSON.stringify([...unpicked])); } catch (_) { /* 同上 */ } }
+  function targets() { return ((st.form && st.form.rne_list) || []).filter((r) => r.enabled !== false && r.output); }   // 保存済みの設定で有効なもの
+  function picked() { return targets().map((r) => r.output).filter((n) => !unpicked.has(n)); }
+
+  function renderItems() {
+    if (!st.form) return;
+    const list = targets(); const done = new Map((st.items || []).map((it) => [it.name, it]));
+    const rows = list.map((r) => ({ name: r.output, rne: r.rne || "", it: done.get(r.output), pick: true }))
+      .concat((st.items || []).filter((it) => !list.some((r) => r.output === it.name)).map((it) => ({ name: it.name, rne: "", it, pick: false })));
+    const tb = $("items");
+    const key = JSON.stringify([rows, [...unpicked], st.running]);
+    if (tb.dataset.key !== key) {   // 毎秒の描き直しで、押そうとしたチェックが消えないように
+      tb.dataset.key = key;
+      const focused = document.activeElement && tb.contains(document.activeElement) ? document.activeElement.dataset.pickName : null;
+      const label = { waiting: "待機", running: "処理中", ok: "完了", error: "失敗" };
+      tb.textContent = "";
+      if (!rows.length) { const tr = el("tr"); const td = el("td", "muted", "有効な RNE がありません（設定 → RNE 一覧で追加）"); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); }
+      rows.forEach((r, i) => {
+        const on = r.pick && !unpicked.has(r.name);
+        const tr = el("tr", r.pick && !on && !r.it ? "off" : "");
+        const c = el("td", "c-pick"); const n = el("td", "c-name");
+        if (r.pick) {
+          const cb = el("input"); cb.type = "checkbox"; cb.id = "pick-" + i; cb.checked = on; cb.disabled = st.running; cb.dataset.pickName = r.name;
+          cb.addEventListener("change", () => { if (cb.checked) unpicked.delete(r.name); else unpicked.add(r.name); savePick(); renderItems(); });
+          const lb = el("label", "", r.name); lb.htmlFor = cb.id; c.appendChild(cb); n.appendChild(lb);
+        } else n.textContent = r.name;
+        const s = el("td");
+        if (r.it) s.appendChild(el("span", "st st-" + r.it.status, label[r.it.status] || r.it.status));
+        else s.textContent = st.running || !on ? "作らない" : "—";
+        tr.append(c, n, s, el("td", r.it ? "" : "muted", r.it ? r.it.detail : r.rne)); tb.appendChild(tr);
+        if (focused === r.name && r.pick) $("pick-" + i).focus();
+      });
+    }
+    const n = picked().length; const all = $("pick-all");
+    all.checked = n > 0 && n === list.length; all.indeterminate = n > 0 && n < list.length; all.disabled = st.running || !list.length;
+    updateRunButtons();
+  }
+  $("pick-all").addEventListener("change", () => {
+    const on = $("pick-all").checked;
+    targets().forEach((r) => { if (on) unpicked.delete(r.output); else unpicked.add(r.output); });
+    savePick(); renderItems();
+  });
+  function renderSummary() { renderItems(); }   // 設定を読み直した時
 
   let checksBusy = false;
   async function loadChecks() {
@@ -337,15 +383,18 @@
   $("btn-check").addEventListener("click", loadChecks);
 
   function updateRunButtons() {
-    $("btn-run").disabled = st.running;
-    $("btn-run").title = st.blocking ? "実行前の確認に「要対応」があります" : "";
+    const n = picked().length; const total = targets().length; const none = total > 0 && n === 0;
+    $("btn-run").disabled = st.running || none;
+    $("btn-run").textContent = n && n < total ? `実行（${total} 本中 ${n} 本）` : "実行";
+    $("btn-run").title = none ? "作るファイルにチェックを付けてください" : st.blocking ? "実行前の確認に「要対応」があります" : "";
     $("btn-cancel").disabled = !st.running;
   }
 
   $("btn-run").addEventListener("click", async () => {
     if (isDirty() && !window.confirm("設定タブに保存していない変更があります。保存済みの設定で実行しますか？")) return;
+    const names = picked(); const some = names.length < targets().length;
     $("btn-run").disabled = true;
-    const r = await api("/api/run", { method: "POST", body: {} });
+    const r = await api("/api/run", { method: "POST", body: some ? { only: names } : {} });
     if (r.status === 409) { toast("すでに実行中です。その進捗を表示します。"); }
     else if (r.status === 400) {
       showBanner(r.data.error, "err", [["設定を開く", () => { hideBanner(); selectTab("settings"); }], ["閉じる", hideBanner]]);
@@ -369,15 +418,8 @@
     $("current-fill").style.width = (s.current || 0) + "%";
     $("current-text").textContent = s.text || "　"; $("current-pct").textContent = s.running ? Math.round(s.current || 0) + "%" : "";
     const ob = $("overall-bar"); ob.classList.toggle("done", !s.running && s.result_ok === true); ob.classList.toggle("failed", !s.running && s.result_ok === false);
-    const tb = $("items");
-    if (s.items && s.items.length) {
-      tb.textContent = "";
-      const label = { waiting: "待機", running: "処理中", ok: "完了", error: "失敗" };
-      s.items.forEach((it) => {
-        const tr = el("tr"); const stc = el("td"); stc.appendChild(el("span", "st st-" + it.status, label[it.status] || it.status));
-        tr.append(el("td", "", it.name), stc, el("td", "", it.detail)); tb.appendChild(tr);
-      });
-    }
+    st.items = s.items || [];
+    renderItems();
     const res = $("result");
     if (!s.running && s.result) { res.hidden = false; res.textContent = s.result; res.classList.toggle("err", s.result_ok === false); }
     else res.hidden = true;

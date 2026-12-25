@@ -88,6 +88,13 @@ class WebApp:
             err = None
         except ConfigError as e:
             s, err = None, e
+        if only is not None and s is not None:
+            names = {r.output for r in s.rne_list if r.enabled}
+            if not only:
+                return 400, {"error": "作るファイルが選ばれていません。1 つ以上チェックを付けてください。"}
+            unknown = [n for n in only if n not in names]
+            if unknown:
+                return 400, {"error": f"選んだファイルが今の設定にありません: {', '.join(unknown)}。画面を読み直してください。"}
         checks = run_checks(s, err)
         if has_blocking(checks):
             return 400, {"error": "実行できません。下の確認結果を直してください。", "checks": checks}
@@ -636,7 +643,9 @@ def _handle_post(app: "WebApp", req: Request) -> Response:
         if req.path == "/api/rne/resolve":
             return _json(200, app.resolve_rne(data))
         if req.path == "/api/run":
-            only = data.get("only") or None
+            only = data.get("only")   # 無ければ全部。空の一覧を「全部」と取り違えない
+            if only is not None and not (isinstance(only, list) and all(isinstance(n, str) for n in only)):
+                return _json(400, {"error": "作るファイルの指定が不正です"})
             code, body = app.start_run(only, started_by=req.header("X-Tab-Id"))
             return _json(code, body)
         if req.path == "/api/excel/close-hidden":
