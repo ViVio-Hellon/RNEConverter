@@ -3,9 +3,9 @@ __pycache__/
 *.sqlite3
 *.sqlite3.tmp-*
 *.tsv
-!tests/fixtures/*.tsv
+!core/tests/fixtures/*.tsv
 *.xls
-!tests/fixtures/*.xls
+!core/tests/fixtures/*.xls
 *.accdb
 *.laccdb
 rne/*
@@ -14,3 +14,4 @@ config/credentials.json
 config/python_path.txt
 .venv/
 work/
+/target/

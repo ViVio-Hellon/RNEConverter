@@ -1,0 +1,32 @@
+# 処理のすべて（窓にも通信にも依存しない）。画面・コマンドの入口は src-tauri
+[package]
+name = "rneconverter-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+caseless = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+encoding_rs = "0.8"
+flate2 = "1"
+log = { version = "0.4", features = ["std"] }
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading",
+  "Win32_System_WindowsProgramming", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_Security",
+  "Win32_UI_Shell", "Win32_Globalization",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+sha1 = "0.10"

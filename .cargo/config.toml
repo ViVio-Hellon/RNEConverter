@@ -1,0 +1,3 @@
+# 配る exe に C ランタイムを組み込む（ラインの PC に VC++ 再頒布可能パッケージが無くても動くように）
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
