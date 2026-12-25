@@ -79,7 +79,7 @@ pub fn copy_with_time(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub use os::{file_released, disk_free, kill_pid, open_path, os_name, pid_alive, process_started, processes};
+pub use os::{alert, attach_console, file_released, disk_free, kill_pid, open_path, os_name, pid_alive, process_started, processes};
 
 #[cfg(windows)]
 mod os {
@@ -193,6 +193,18 @@ mod os {
     }
 
     /// 既定のアプリで開く（URL・フォルダ）
+    /// 呼び出し元のコンソール（start.bat・コマンドプロンプト）に出力をつなぐ。
+    /// exe は窓のアプリとして作ってあるので、自分からつながないと何も表示されない
+    pub fn attach_console() {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+
+    pub fn alert(title: &str, text: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_ICONERROR) };
+    }
+
     pub fn open_path(target: &str) -> bool {
         let r = unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(target).as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
         r as isize > 32
@@ -262,6 +274,10 @@ mod os {
     pub fn os_name() -> String {
         format!("Linux-{}", std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim())
     }
+
+    pub fn attach_console() {}
+
+    pub fn alert(_title: &str, _text: &str) {}
 
     pub fn open_path(target: &str) -> bool {
         super::command("xdg-open").arg(target).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok()

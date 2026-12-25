@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::config_store::{self as store, read_json, Credentials, Obj};
 use crate::error::{Error, Kind, Result};
-use crate::paths::{AppPaths, TOOL_ID};
+use crate::paths::{native, AppPaths, TOOL_ID};
 use crate::pyfmt::{py_repr, py_str, truthy};
 
 #[derive(Clone, Debug)]
@@ -131,6 +131,10 @@ impl Sec<'_> {
     fn s(&self, k: &str, d: &str) -> String {
         self.get(k).map(|v| if v.is_null() { String::new() } else { py_str(v) }).unwrap_or_else(|| d.into())
     }
+    /// パス
+    fn p(&self, k: &str, d: &str) -> String {
+        native(&self.s(k, d))
+    }
     fn b(&self, k: &str, d: bool) -> bool {
         self.get(k).map(|v| truthy(Some(v))).unwrap_or(d)
     }
@@ -147,7 +151,7 @@ impl Sec<'_> {
 
 pub fn expand_path(value: &str, p: &AppPaths) -> String {
     let base = p.base.to_string_lossy();
-    value.replace("{APP_ROOT}", &p.root.to_string_lossy()).replace("{DATA}", &base).replace("{LOCALAPPDATA}", &base)
+    native(&value.replace("{APP_ROOT}", &p.root.to_string_lossy()).replace("{DATA}", &base).replace("{LOCALAPPDATA}", &base))
 }
 
 /// ログの出力パス（展開済み）の下の、このツールのフォルダ（`<出力パス>\rneconverter`）。
@@ -161,6 +165,7 @@ pub fn log_folder(path: &str) -> String {
 
 /// RNE ファイルの実際の場所。フルパスならそのまま、名前だけなら RNE フォルダの中。
 pub fn resolve_rne(rne_dir: &Path, rne: &str) -> PathBuf {
+    let rne = &native(rne);
     let p = Path::new(rne);
     if p.is_absolute() || rne.starts_with("\\\\") || rne.chars().nth(1) == Some(':') { p.into() } else { rne_dir.join(rne) }
 }
@@ -238,7 +243,7 @@ pub fn from_raw(raw: &Obj, p: &AppPaths) -> Result<Settings> {
         app_id: top.s("app_id", "RNEConverter"),
         display_name: top.s("display_name", "RNE Converter"),
         symnavi: SymNavi {
-            exe: sy.s("exe", r"C:\NAVICL\bin\SymNavi.exe"),
+            exe: sy.p("exe", r"C:\NAVICL\bin\SymNavi.exe"),
             args: sy.s("args", "-d -u"),
             server: sy.s("server", "NlmFaNgyNavd"),
             dde_app: sy.s("dde_app", "SymNavi"),

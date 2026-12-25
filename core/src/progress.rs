@@ -50,6 +50,7 @@ impl Phase {
 pub type Fractions = Mutex<HashMap<usize, f64>>;
 
 /// 1 本の RNE の中で、段階ごとの % を全体 % に写す小道具
+#[derive(Clone)]
 pub struct Scope {
     pub reporter: Arc<dyn Reporter>,
     pub fractions: Arc<Fractions>,

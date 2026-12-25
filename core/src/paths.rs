@@ -62,6 +62,11 @@ pub fn default_base(app_id: &str) -> PathBuf {
     PathBuf::from(env("HOME").unwrap_or_default()).join(".local").join("share").join(app_id)
 }
 
+/// Windows では区切りを `\\` にそろえる（設定では `{DATA}/work` のように書く。SymNavi などの古いアプリに `/` は渡さない）
+pub fn native(s: &str) -> String {
+    if cfg!(windows) { s.replace('/', "\\") } else { s.into() }
+}
+
 /// 同じ場所かを比べるための形（Windows は大文字小文字と区切りを区別しない）
 pub fn norm(p: &Path) -> String {
     let s = p.to_string_lossy();
@@ -70,7 +75,7 @@ pub fn norm(p: &Path) -> String {
 
 impl AppPaths {
     pub fn new(root: impl Into<PathBuf>, app_id: &str, base: Option<PathBuf>) -> Self {
-        let base = base.unwrap_or_else(|| default_base(app_id));
+        let base = PathBuf::from(native(&base.unwrap_or_else(|| default_base(app_id)).to_string_lossy()));
         AppPaths {
             app_id: app_id.into(),
             root: root.into(),

@@ -1,23 +1,20 @@
 /* 起動の待機画面と、RNE ファイルの指定を実際のブラウザで確かめる。
- * 実行: python tests/browser/prepare.py <作業フォルダ>  →  node tests/browser/boot_and_rne.js <作業フォルダ>
- * Start.vbs と同じく、loading.html を <データの場所>\runtime\ に写して先に開き、あとから Python を起動する。 */
+ * 実行: cargo build のあと  node tests/browser/boot_and_rne.js
+ * Start.vbs と同じく、loading.html を <データの場所>\runtime\ に写して先に開き、あとから exe を起動する。 */
 const { chromium } = require("playwright");
-const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
-const DIR = process.argv[2] || path.join(require("os").tmpdir(), "rne_webtest");
-const PY = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8765);
 const LOCAL = path.join(DIR, "local");
 const RT = path.join(LOCAL, "RNEConverter", "runtime");
-const env = { ...process.env, LOCALAPPDATA: LOCAL, RNE_CONVERTER_HOME: path.join(LOCAL, "RNEConverter") };
 const results = [];
 const servers = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function launch() {
-  const p = spawn(PY, [path.join(__dirname, "run_server.py"), path.join(DIR, "app")], { env, cwd: path.join(DIR, "app") });
+  const p = spawnTool();
   p.stdout.on("data", () => {}); p.stderr.on("data", () => {});
   p.exited = new Promise((res) => p.on("exit", (code) => res(code)));   // 起動直後から終了を待つ
   servers.push(p); return p;
@@ -25,7 +22,7 @@ function launch() {
 function prepareLoading() {   // Start.vbs がすること
   fs.mkdirSync(RT, { recursive: true });
   try { fs.unlinkSync(path.join(RT, "boot_state.js")); } catch (_) {}
-  fs.copyFileSync(path.join(DIR, "app", "app", "web", "static", "loading.html"), path.join(RT, "loading.html"));
+  fs.copyFileSync(LOADING, path.join(RT, "loading.html"));
   return "file://" + path.join(RT, "loading.html").replace(/\\/g, "/");
 }
 
@@ -43,23 +40,23 @@ function prepareLoading() {   // Start.vbs がすること
   await sleep(1300);
   const stage0 = await L.textContent("#stage");
   const el0 = await L.textContent("#elapsed");
-  check("Python より先に待機画面が出て、経過秒数が進む", stage0.includes("Python を起動") && /経過 [1-9]/.test(el0), `${stage0} / ${el0}`);
-  // Python が書く進み具合（boot_state.js）を表示できるか: 途中の段階を置いてみる
+  check("ツールより先に待機画面が出て、経過秒数が進む", stage0.includes("ツールを起動") && /経過 [1-9]/.test(el0), `${stage0} / ${el0}`);
+  // ツールが書く進み具合（boot_state.js）を表示できるか: 途中の段階を置いてみる
   fs.writeFileSync(path.join(RT, "boot_state.js"),
     'window.__rneBootState && window.__rneBootState(' + JSON.stringify({ stage: "設定を確認しています", pct: 45, url: "", error: "", time: Date.now() / 1000 }) + ');', "utf8");
   await L.waitForFunction(() => document.querySelector("#stage").textContent === "設定を確認しています", null, { timeout: 3000 });
   const pct = await L.textContent("#pct");
   const now = await L.$$eval("#steps li", (els) => els.map((e) => e.className));
-  check("Python が書いた段階と % が待機画面に出る", pct === "45%" && now[2] === "now" && now[0] === "done", `${pct} ${now.join(",")}`);
+  check("ツールが書いた段階と % が待機画面に出る", pct === "45%" && now[2] === "now" && now[0] === "done", `${pct} ${now.join(",")}`);
   await sleep(600);   // バーが伸びきってから撮る
   await L.screenshot({ path: path.join(DIR, "shot_loading.png") });
   fs.unlinkSync(path.join(RT, "boot_state.js"));
 
-  // ---- 2. Python を起動 → 段階が進み、準備できたら画面へ移る ----
+  // ---- 2. exe を起動 → 段階が進み、準備できたら画面へ移る ----
   const t0 = Date.now();
   launch();
   await L.waitForURL(/^http:\/\/127\.0\.0\.1/, { timeout: 20000 });
-  check("Python の準備ができたら、待機画面から自動で画面（http://127.0.0.1:…/）に移る", true, `${Date.now() - t0} ms`);
+  check("ツールの準備ができたら、待機画面から自動で画面（http://127.0.0.1:…/）に移る", true, `${Date.now() - t0} ms`);
   await L.waitForSelector("#tab-run");
 
   // ---- 3. RNE ごとのファイル指定と、見つかったかの表示 ----

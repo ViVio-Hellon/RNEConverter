@@ -28,11 +28,11 @@
 <body>
 <div class="box">
   <div class="head"><span class="mark">RNE</span><h1>RNE Converter を起動しています</h1></div>
-  <p class="stage" id="stage">Python を起動しています</p>
+  <p class="stage" id="stage">ツールを起動しています</p>
   <div class="bar" role="progressbar" aria-label="起動の進み具合" aria-valuemin="0" aria-valuemax="100" id="bar"><div class="fill" id="fill"></div></div>
   <div class="row"><span id="pct">3%</span><span id="elapsed">経過 0 秒</span></div>
   <ol id="steps">
-    <li data-at="0">Python を起動しています</li>
+    <li data-at="0">ツールを起動しています</li>
     <li data-at="25">アプリを読み込んでいます</li>
     <li data-at="45">設定を確認しています</li>
     <li data-at="70">画面を準備しています</li>
@@ -42,11 +42,11 @@
   <div class="err" id="err" hidden></div>
 </div>
 <script>
-/* このページは Start.vbs が %LOCALAPPDATA%\RNEConverter\runtime\ に写して開く。
-   同じフォルダの boot_state.js（Python が段階ごとに書く）を読み直して進み具合を出し、
+/* このページは Start.vbs から起動した exe が <データの場所>\runtime\ に書き出して開く。
+   同じフォルダの boot_state.js（ツールが段階ごとに書く）を読み直して進み具合を出し、
    準備ができたら画面（http://127.0.0.1:…/）へ移る。
    あわせて 1 秒ごとにツールのサーバー（/boot.js）にも直接問い合わせ、応答があればすぐ画面へ移る。
-   （Microsoft Store 版の Python では boot_state.js の書き換えが届かないことがあるため） */
+   （boot_state.js を読めない環境でも画面に進めるように） */
 (function () {
   var t0 = Date.now(), last = null, done = false, failed = false;
   var $ = function (id) { return document.getElementById(id); };
@@ -105,7 +105,7 @@
     var sec = Math.floor((Date.now() - t0) / 1000);
     $("elapsed").textContent = "経過 " + sec + " 秒";
     if (sec !== poll.lastProbe) { poll.lastProbe = sec; probe(); }   // 1 秒に 1 回
-    if (sec >= 20 && !last) { $("note").hidden = false; $("note").textContent = "Python の起動に時間がかかっています。そのままお待ちください。"; }
+    if (sec >= 20 && !last) { $("note").hidden = false; $("note").textContent = "起動に時間がかかっています。そのままお待ちください。"; }
     if (sec >= 300) return;   // 5 分で問い合わせをやめる
     if (sec >= 90 && !(last && last.url) && $("err").hidden) {
       // 知らせるだけで、問い合わせは続ける（遅れて起動した時もそのまま画面に移る）

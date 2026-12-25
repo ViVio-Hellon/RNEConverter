@@ -1,23 +1,17 @@
-/* 実行: python tests/browser/prepare.py <作業フォルダ>  →  node tests/browser/two_tabs.js <作業フォルダ>
- * 必要: Node.js と playwright（npm i -g playwright）。ツール本体は標準ライブラリのみで、この試験だけが追加の道具を使う。 */
+/* 実行: cargo build のあと  node tests/browser/two_tabs.js */
 // 2 つのタブで同じ画面を開き、実行・設定保存・競合・終了・再起動を確かめる。
 const { chromium } = require("playwright");
-const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
-// 作業フォルダは prepare.py が作る（引数 1 つ目）
-const DIR = process.argv[2] || path.join(require("os").tmpdir(), "rne_webtest");
-const URL = "http://127.0.0.1:8761/";
-const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), PYTHONIOENCODING: "utf-8" };
-const PY = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8761);
 const results = [];
 let server = null;
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function startServer() {
-  const p = spawn(PY, [path.join(__dirname, "run_server.py"), path.join(DIR, "app")], { env, cwd: path.join(DIR, "app") });
+  const p = spawnTool();
   p.stdout.on("data", () => {}); p.stderr.on("data", () => {});
   return p;
 }
@@ -151,7 +145,7 @@ async function waitHealth(ms = 15000) {
   await A.screenshot({ path: path.join(DIR, "shot_data.png"), fullPage: true });
 
   // ---- 2 回目の起動（多重起動）: 新しいサーバーは立たない ----
-  const second = spawn(PY, [path.join(__dirname, "run_server.py"), path.join(DIR, "app")], { env, cwd: path.join(DIR, "app") });
+  const second = spawnTool();
   const code2 = await new Promise((res) => second.on("exit", res));
   const h2 = await (await fetch(URL + "api/health")).json();
   check("2 回目の起動はすぐ終わり、元のサーバーがそのまま", code2 === 0 && h2.instance === h1.instance, `exit=${code2}`);

@@ -667,7 +667,8 @@
     // 環境と設定の控え、全ログ
     const env = rec.environment || {};
     const pp = (o) => o ? Object.entries(o).map(([k, v]) => `${k}=${v}`).join(", ") : "";
-    body.appendChild(fold("環境（PC・Python・残っていたプロセス）", kvList([["OS", env.os], ["Python", `${env.python || ""}（${env.python_bits || "?"}bit）`],
+    body.appendChild(fold("環境（PC・実行ファイル・残っていたプロセス）", kvList([["OS", env.os],
+      env.app_exe ? ["実行ファイル", `${env.app_exe}（${env.app}、${env.app_bits}bit）`] : ["Python", `${env.python || ""}（${env.python_bits || "?"}bit）`],   // Python 版の時の記録
       ["作業フォルダの空き", env.work_free_mb != null ? Number(env.work_free_mb).toLocaleString() + " MB" : ""], ["実行前のプロセス数", pp(env.processes_before)], ["実行後のプロセス数", pp(env.processes_after)]])));
     const st = rec.settings || {};
     body.appendChild(fold("この時の設定（控え。パスワードは残していません）", kvList(Object.entries(st).filter(([k]) => k !== "rne_list").map(([k, v]) => [k, v])
@@ -687,6 +688,10 @@
   });
 
   // ---------------- ログ ----------------
+  $("log-open").addEventListener("click", async () => {
+    const r = await api("/api/logs/open", { method: "POST", body: {} });
+    if (!r.ok || !r.data.opened) toast(`フォルダを開けません: ${(r.data && (r.data.dir || r.data.error)) || ""}`);
+  });
   function renderLogFile(lg) {
     if (!lg) return;
     let t = `ログファイル: ${lg.file}（保持 ${lg.keep_days} 日。行頭の [実行番号] で 1 回分を検索できます）`;

@@ -1,15 +1,10 @@
-/* 実行: python tests/browser/prepare.py <作業フォルダ>  →  node tests/browser/history.js <作業フォルダ>
- * 必要: Node.js と playwright。ツール本体は標準ライブラリのみで、この試験だけが追加の道具を使う。 */
+/* 実行: cargo build のあと  node tests/browser/history.js */
 // 失敗を含む実行のあと、「履歴」タブで原因の手がかり（なぜなぜの材料）が見られ、シートをコピーできることを確かめる。
 const { chromium } = require("playwright");
-const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
-const DIR = process.argv[2] || path.join(require("os").tmpdir(), "rne_webtest");
-const URL = "http://127.0.0.1:8761/";
-const env = { ...process.env, LOCALAPPDATA: path.join(DIR, "local"), RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), PYTHONIOENCODING: "utf-8" };
-const PY = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8762);
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -26,14 +21,14 @@ async function waitHealth(ms = 15000) {
 (async () => {
   // 1 本（SIKAODR）は TSV を消して失敗させる
   fs.unlinkSync(path.join(DIR, "app", "rne", "SIKAODRNOW.tsv"));
-  const server = spawn(PY, [path.join(__dirname, "run_server.py"), path.join(DIR, "app")], { env, cwd: path.join(DIR, "app") });
+  const server = spawnTool();
   server.stdout.on("data", () => {}); server.stderr.on("data", () => {});
   let browser;
   try {
     await waitHealth();
     browser = await chromium.launch();
     const ctx = await browser.newContext({ viewport: { width: 1180, height: 900 }, locale: "ja-JP" });
-    await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:8761" });
+    await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:8762" });
     const page = await ctx.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));

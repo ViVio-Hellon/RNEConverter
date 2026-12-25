@@ -10,6 +10,8 @@ pub mod diagnose;
 pub mod error;
 pub mod extract;
 pub mod instance;
+pub mod import;
+pub mod job;
 pub mod locking;
 pub mod logsetup;
 pub mod paths;

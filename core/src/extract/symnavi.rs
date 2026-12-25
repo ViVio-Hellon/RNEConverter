@@ -103,9 +103,9 @@ impl Parts {
     }
 }
 
-struct VbsRunner {
-    cfg: Cscript,
-    scripts: PathBuf,
+pub struct VbsRunner {
+    pub cfg: Cscript,
+    pub scripts: PathBuf,
 }
 
 impl Vbs for VbsRunner {
