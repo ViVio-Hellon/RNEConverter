@@ -129,7 +129,7 @@ class WebServerTest(unittest.TestCase):
             (self.root / "rne" / f"{n}.RNE").write_text("x", encoding="utf-8")
         cfg = {"app_id": "RNEWebTest", "server": {"idle_exit_minutes": 30},
                "extract": {"mode": "tsv_dir", "rne_dir": "{APP_ROOT}/rne", "tsv_dir": "{APP_ROOT}/rne"},
-               "output": {"save_dir": str(self.share), "replace_wait_sec": 0, "also_write_csv": True},
+               "output": {"save_dir": str(self.share), "replace_wait_sec": 0, "also_write_csv": True, "also_write_parquet": True},
                "symnavi": {"exe": "C:/NAVICL/bin/SymNavi.exe", "server": "SRV"}}
         (self.root / "config" / "settings.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
         (self.root / "config" / "rne_list.json").write_text(json.dumps(
@@ -273,6 +273,7 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(s["overall"], 100.0)
         self.assertEqual({i["name"]: i["status"] for i in s["items"]}, {"A": "ok", "B": "ok"})
         self.assertTrue((self.share / "A.sqlite3").exists() and (self.share / "B.csv").exists())
+        self.assertTrue((self.share / "B.parquet").exists())
         self.assertTrue(any("配布完了" in l["line"] for l in s["log"]))
         self.assertEqual(s["last_run"]["errors"], [])
         # 終わったあとは、もう一方のタブから再実行できる

@@ -78,6 +78,7 @@ def settings_snapshot(s: Any) -> Dict[str, Any]:
             "cscript.timeout_sec": cs.timeout_sec, "output.save_dir": out.save_dir,
             "output.table_name": out.table_name, "output.empty_as_null": out.empty_as_null,
             "output.write_sqlite": out.write_sqlite, "output.also_write_csv": out.also_write_csv,
+            "output.also_write_parquet": out.also_write_parquet,
             "output.write_pointer": out.write_pointer, "output.csv_encoding": out.csv_encoding,
             "output.replace_retries": out.replace_retries, "output.replace_wait_sec": out.replace_wait_sec,
             "lock.share_lock": lk.share_lock,

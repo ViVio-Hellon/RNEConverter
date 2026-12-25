@@ -346,6 +346,7 @@ class App(tk.Tk):
         ttk.Label(t1, text="CSV の文字コード").grid(row=9, column=0, sticky="w", pady=2)
         self.v["csv_encoding"] = tk.StringVar()
         ttk.Combobox(t1, textvariable=self.v["csv_encoding"], values=["cp932", "utf-8-sig"], state="readonly", width=12).grid(row=9, column=1, sticky="w", pady=2)
+        self._check_row(t1, 10, "also_write_parquet", "Parquet も一緒に配布する（Power BI / pandas などの分析ツール向け）")
         t1.columnconfigure(1, weight=1)
 
         # --- 参照先 ---
@@ -443,6 +444,7 @@ class App(tk.Tk):
         setv("also_write_local_copy", bool(out.get("also_write_local_copy", True)))
         setv("share_lock", bool(lk.get("share_lock", True)))
         setv("also_write_csv", bool(out.get("also_write_csv", False)))
+        setv("also_write_parquet", bool(out.get("also_write_parquet", False)))
         setv("csv_encoding", out.get("csv_encoding", "cp932"))
         setv("rne_dir", ex.get("rne_dir", "{APP_ROOT}/rne"))
         setv("mode", ex.get("mode", "symnavi"))
@@ -522,6 +524,7 @@ class App(tk.Tk):
                 "replace_wait_sec": num("replace_wait_sec", float, 3.0),
                 "also_write_local_copy": bool(g("also_write_local_copy")),
                 "also_write_csv": bool(g("also_write_csv")),
+                "also_write_parquet": bool(g("also_write_parquet")),
                 "csv_encoding": g("csv_encoding") or "cp932",
             },
             "lock": {"share_lock": bool(g("share_lock"))},

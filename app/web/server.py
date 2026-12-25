@@ -204,6 +204,8 @@ class WebApp:
                     files.append(str(save_dir / f"{name}.sqlite3"))
                 if o.get("also_write_csv"):
                     files.append(str(save_dir / f"{name}.csv"))
+                if o.get("also_write_parquet"):
+                    files.append(str(save_dir / f"{name}.parquet"))
                 if o.get("write_sqlite", True) and o.get("write_pointer"):
                     files.append(str(save_dir / f"{name}.current.json"))
             outputs.append({"output": name, "enabled": bool(r.get("enabled", True)), "rne": r.get("rne") or "",

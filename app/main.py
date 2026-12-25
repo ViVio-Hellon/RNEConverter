@@ -38,6 +38,7 @@ from .paths import AppPaths
 from .progress import ConsoleReporter, ProgressScope, Reporter, run_with_ui
 from .store.publisher import PublishError, publish
 from .store.csv_writer import write_csv
+from .store.parquet_writer import write_parquet
 from .store.sqlite_writer import build_database
 from .transform.tsv_reader import TsvFormatError, read_tsv
 from .transform.typing_rules import convert_rows, infer_types
@@ -141,6 +142,14 @@ def build_rne(s: Settings, ctx: Dict[str, object], extractor: Extractor, paths: 
             return publish(local, lock_dir, entry.output, retries=out.replace_retries, wait_sec=out.replace_wait_sec,
                            keep_versions=out.keep_versions, ext=ext, pointer=out.write_pointer)
 
+    # SQLite のほかに選ばれた形式: (画面での名前, 拡張子, 書く関数)
+    extras = []
+    if out.also_write_csv:
+        extras.append(("CSV", ".csv", lambda p: write_csv(p, columns, rows, out.csv_encoding)))
+    if out.also_write_parquet:
+        pq_meta = {"generated_at": datetime.now().isoformat(timespec="seconds"), "table": table, **meta}
+        extras.append(("Parquet", ".parquet", lambda p: write_parquet(p, columns, types, rows, pq_meta, table)))
+
     published = None
     count = len(rows)
     if out.write_sqlite:
@@ -160,18 +169,20 @@ def build_rne(s: Settings, ctx: Dict[str, object], extractor: Extractor, paths: 
     scope.update("publish", 0.1, f"{out.save_dir} へコピー中")
     if out.write_sqlite:
         published = _publish(local_db, ".sqlite3")
-        scope.update("publish", 0.7 if out.also_write_csv else 1.0, f"配布完了: {published.name}")
-    if out.also_write_csv:
-        reporter.stage(f"{entry.output}: CSV を配布中")
-        local_csv = local_db.with_suffix(".csv")
-        write_csv(local_csv, columns, rows, out.csv_encoding)
-        csv_published = _publish(local_csv, ".csv")
-        published = published or csv_published
+        scope.update("publish", 0.7 if extras else 1.0, f"配布完了: {published.name}")
+    for i, (label, ext, write) in enumerate(extras):
+        reporter.stage(f"{entry.output}: {label} を配布中")
+        local = local_db.with_suffix(ext)
         try:
-            local_csv.unlink()
-        except OSError:
-            pass
-        scope.update("publish", 1.0, "CSV 配布完了")
+            write(local)
+            extra_published = _publish(local, ext)
+        finally:
+            try:
+                local.unlink()
+            except OSError:
+                pass
+        published = published or extra_published
+        scope.update("publish", 0.7 + 0.3 * (i + 1) / len(extras), f"{label} 配布完了")
     if out.write_sqlite and out.also_write_local_copy:
         keep = paths.backup / f"{entry.output}.sqlite3"
         try:

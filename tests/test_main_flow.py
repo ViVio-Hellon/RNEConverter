@@ -87,6 +87,15 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.share.iterdir()), ["SAMPLE.csv"])
         self.assertFalse((self.paths.backup / "SAMPLE.sqlite3").exists())
 
+    def test_parquet_only(self):
+        self.settings.output.write_sqlite = False
+        self.settings.output.also_write_csv = False
+        self.settings.output.also_write_parquet = True
+        rc = run_job(self.settings, self.paths, ConsoleReporter(), only=["SAMPLE"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([p.name for p in self.share.iterdir()], ["SAMPLE.parquet"])
+        self.assertFalse(list(self.paths.work.glob("*.parquet")))   # 作業用は残さない
+
     def test_symnavi_is_closed_once_after_all_extractions(self):
         from unittest import mock
         from app.extract.symnavi import TsvDirExtractor

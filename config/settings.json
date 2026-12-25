@@ -43,6 +43,7 @@
     "also_write_local_copy": true,
     "write_sqlite": true,
     "also_write_csv": false,
+    "also_write_parquet": false,
     "write_pointer": false,
     "csv_encoding": "cp932"
   },

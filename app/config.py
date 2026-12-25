@@ -63,6 +63,7 @@ class OutputConfig:
     also_write_local_copy: bool = True
     write_sqlite: bool = True          # <出力名>.sqlite3 を配布する
     also_write_csv: bool = False       # SQLite を読めないツール向けに <出力名>.csv も配布する
+    also_write_parquet: bool = False   # 分析ツール向けに <出力名>.parquet も配布する
     write_pointer: bool = False        # <出力名>.current.json（差し替えできず世代ファイルにした時の最新の案内）を書く
     csv_encoding: str = "cp932"        # Excel / VBA がそのまま開ける既定。utf-8-sig も可
     parallel_build: bool = True        # 取り出し（SymNavi・1 本ずつ）の間に、済んだ RNE の変換・生成・配布を並べて進める
@@ -228,8 +229,8 @@ def validate(s: Settings, cred_file: Optional[Path] = None) -> None:
         errors.append(f"output.journal_mode が不正です: {s.output.journal_mode}")
     if s.output.journal_mode.upper() == "WAL":
         errors.append("output.journal_mode=WAL は共有フォルダでは使えません（同一ホストの共有メモリが前提）")
-    if not (s.output.write_sqlite or s.output.also_write_csv):
-        errors.append("出力するファイルが 1 つも選ばれていません（SQLite か CSV のどちらかは必要）")
+    if not (s.output.write_sqlite or s.output.also_write_csv or s.output.also_write_parquet):
+        errors.append("出力するファイルが 1 つも選ばれていません（SQLite・CSV・Parquet のどれかは必要）")
     if s.output.csv_encoding.lower().replace("_", "-") not in ("cp932", "shift-jis", "utf-8", "utf-8-sig", "utf8", "utf8-sig"):
         errors.append(f"output.csv_encoding が不正です: {s.output.csv_encoding}")
     try:

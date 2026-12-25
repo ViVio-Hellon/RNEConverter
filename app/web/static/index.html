@@ -17,7 +17,7 @@
     <span class="mark" aria-hidden="true">RNE</span>
     <div>
       <div class="name">RNE Converter</div>
-      <div class="sub">SymNavi の RNE → SQLite / CSV　<span id="ver"></span></div>
+      <div class="sub">SymNavi の RNE → SQLite / CSV / Parquet　<span id="ver"></span></div>
     </div>
   </div>
   <div class="top-right">
@@ -158,8 +158,9 @@
       <legend>出力するファイル（RNE ごと）</legend>
       <label><input type="checkbox" data-k="output.write_sqlite"> &lt;出力名&gt;.sqlite3（SQLite。通常はこれだけ）</label>
       <label><input type="checkbox" data-k="output.also_write_csv"> &lt;出力名&gt;.csv（SQLite を読めない Excel / VBA 向け）</label>
+      <label><input type="checkbox" data-k="output.also_write_parquet"> &lt;出力名&gt;.parquet（Power BI / pandas / DuckDB など分析ツール向け）</label>
       <label><input type="checkbox" data-k="output.write_pointer"> &lt;出力名&gt;.current.json（最新の案内）</label>
-      <p class="hint">.current.json は、誰かが .sqlite3 を開いていて差し替えられなかった時に「最新は &lt;出力名&gt;.&lt;時刻&gt;.sqlite3」と書いておくファイルです。読む側のツールがこれを見る作りの時だけ要ります。オフにすると、前に書いた .current.json は次の配布で消します（古いファイルを指したまま残さないため）。前に置いた .csv は消さないので、要らなければ手で消してください。</p>
+      <p class="hint">.current.json は、誰かが .sqlite3 を開いていて差し替えられなかった時に「最新は &lt;出力名&gt;.&lt;時刻&gt;.sqlite3」と書いておくファイルです。読む側のツールがこれを見る作りの時だけ要ります。オフにすると、前に書いた .current.json は次の配布で消します（古いファイルを指したまま残さないため）。前に置いた .csv と .parquet は消さないので、要らなければ手で消してください。</p>
     </fieldset>
     <div class="row3">
       <div class="field"><label for="f-table_name">テーブル名</label><input id="f-table_name" data-k="output.table_name" type="text"></div>
