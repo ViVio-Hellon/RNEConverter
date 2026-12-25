@@ -38,6 +38,7 @@ from .paths import AppPaths
 from .progress import ConsoleReporter, ProgressScope, Reporter, run_with_ui
 from .store.publisher import PublishError, publish
 from .store.csv_writer import write_csv
+from .store.parquet_check import ParquetMismatch, check_parquet
 from .store.parquet_writer import write_parquet
 from .store.sqlite_writer import build_database
 from .transform.tsv_reader import TsvFormatError, read_tsv
@@ -148,7 +149,14 @@ def build_rne(s: Settings, ctx: Dict[str, object], extractor: Extractor, paths: 
         extras.append(("CSV", ".csv", lambda p: write_csv(p, columns, rows, out.csv_encoding)))
     if out.also_write_parquet:
         pq_meta = {"generated_at": datetime.now().isoformat(timespec="seconds"), "table": table, **meta}
-        extras.append(("Parquet", ".parquet", lambda p: write_parquet(p, columns, types, rows, pq_meta, table)))
+
+        def _parquet(p: Path) -> None:
+            write_parquet(p, columns, types, rows, pq_meta, table)
+            reporter.stage(f"{entry.output}: Parquet を照合中")
+            n = check_parquet(p, columns, types, rows, local_db if out.write_sqlite else None, table)
+            log.info("%s: Parquet の照合 OK。%s と全 %d 行 × %d 列が一致", entry.output,
+                     "SQLite" if out.write_sqlite else "元の値", n, len(columns))
+        extras.append(("Parquet", ".parquet", _parquet))
 
     published = None
     count = len(rows)
@@ -215,7 +223,7 @@ class Cancelled(Exception):
 
 
 # 想定している失敗（メッセージだけで分かる）。これ以外はトレースバックもログに残す
-EXPECTED_ERRORS = (ExtractError, PublishError, LockHeld, TsvFormatError)
+EXPECTED_ERRORS = (ExtractError, PublishError, LockHeld, TsvFormatError, ParquetMismatch)
 
 
 def log_target(s: Settings, paths: AppPaths) -> Path:

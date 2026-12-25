@@ -96,6 +96,21 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual([p.name for p in self.share.iterdir()], ["SAMPLE.parquet"])
         self.assertFalse(list(self.paths.work.glob("*.parquet")))   # 作業用は残さない
 
+    def test_parquet_is_checked_and_not_published_when_different(self):
+        from unittest import mock
+        from app import main as app_main
+        self.settings.output.also_write_csv = False
+        self.settings.output.also_write_parquet = True
+        with self.assertLogs("rneconverter", "INFO") as logs:
+            self.assertEqual(run_job(self.settings, self.paths, ConsoleReporter(), only=["SAMPLE"]), 0)
+        self.assertTrue(any("照合 OK。SQLite と全 4 行 × 14 列が一致" in x for x in logs.output))
+        (self.share / "SAMPLE.parquet").unlink()
+        real = app_main.write_parquet
+        with mock.patch.object(app_main, "write_parquet", lambda p, c, t, rows, *a: real(p, c, t, rows[:-1], *a)):
+            self.assertEqual(run_job(self.settings, self.paths, ConsoleReporter(), only=["SAMPLE"]), 1)
+        self.assertEqual([p.name for p in self.share.iterdir()], ["SAMPLE.sqlite3"])
+        self.assertFalse(list(self.paths.work.glob("*.parquet")))
+
     def test_symnavi_is_closed_once_after_all_extractions(self):
         from unittest import mock
         from app.extract.symnavi import TsvDirExtractor
