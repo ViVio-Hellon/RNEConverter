@@ -15,3 +15,4 @@ config/python_path.txt
 .venv/
 work/
 /target/
+/tests/windows/target/

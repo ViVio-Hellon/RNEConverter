@@ -1,0 +1,114 @@
+# RNEConverter.exe（Windows）を作って確かめる
+#
+# 作るもの: RNEConverter.exe（成果物 "RNEConverter-windows" から取れる）。
+# 配るときは、ツールのフォルダの直下（Start.vbs と同じ場所）に置く。Python などは要らない。
+#
+# 確かめること（どれも Windows の上で）:
+#   build      Rust の試験（移行前の出力との突き合わせを含む）→ exe を作る
+#   window     exe を本当に起動: 窓・進捗の小窓・Start.vbs・start.bat・stop.bat・ポートを使わないこと・多重起動の禁止
+#   symnavi    偽の SymNavi（DDE）と偽の SymNaviA.dll（32bit）を相手に、取り出しの全方式を通しで動かす
+#   browser    ブラウザ版の画面の試験（Playwright）
+#   no-python  Python の入っていない Windows（コンテナ）で動かす
+name: RNEConverter.exe（Windows）
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            tests/windows
+      - name: Rust の試験
+        run: cargo test --workspace
+      - name: 画面の試験に使うデバッグ版
+        run: cargo build
+      - name: 配る exe
+        run: cargo build --release
+      - name: 試験用の偽の SymNavi と SymNaviA.dll
+        working-directory: tests/windows
+        run: |
+          cargo build --release -p fake-symnavi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release -p fake-api --target i686-pc-windows-msvc
+      - name: まとめる
+        run: |
+          mkdir out/test
+          copy target/release/RNEConverter.exe out/
+          copy target/debug/RNEConverter.exe out/test/RNEConverter-debug.exe
+          copy tests/windows/target/release/SymNavi.exe out/test/
+          copy tests/windows/target/i686-pc-windows-msvc/release/SymNaviA.dll out/test/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RNEConverter-windows
+          path: out/RNEConverter.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: test-parts
+          path: out/test
+          if-no-files-found: error
+
+  window:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-windows
+          path: out
+      - run: node tests/desktop_smoke.js out/RNEConverter.exe
+
+  symnavi:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          path: out
+      - run: node tests/windows/e2e.js out/RNEConverter-windows/RNEConverter.exe out/test-parts/SymNavi.exe out/test-parts/SymNaviA.dll
+
+  browser:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: test-parts
+          path: out
+      - run: |
+          npm install --prefix .. --no-save playwright
+          npx --prefix .. playwright install chromium
+      - name: 画面の試験
+        env:
+          RNE_EXE: ${{ github.workspace }}\out\RNEConverter-debug.exe
+        run: node tests/browser/run_all.js
+
+  no-python:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-windows
+          path: out
+      - name: Python の無い Windows で動かす
+        run: docker run --rm -v "${{ github.workspace }}:C:\repo:ro" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File C:\repo\tests\windows\no_python.ps1

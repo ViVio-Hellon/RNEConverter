@@ -1,0 +1,4 @@
+# 試験用の偽物（配る物には入らない）: DDE に答える SymNavi.exe と、拡張 API の SymNaviA.dll（32bit）
+[workspace]
+members = ["fake-symnavi", "fake-api"]
+resolver = "3"

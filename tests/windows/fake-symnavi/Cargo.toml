@@ -1,0 +1,12 @@
+[package]
+name = "fake-symnavi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "SymNavi"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }
