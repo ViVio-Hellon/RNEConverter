@@ -901,8 +901,8 @@ impl SymNaviExtractor {
         }
         report(Some(0.7), &format!("SymNavi の結果（Excel 97-2003）を読み込んでいます ({} bytes)", commau(size as usize)));
         let mut r = xls_reader::xls_to_tsv(&got.path, tsv, sheet);
-        if let Err(first) = r.as_ref().map_err(|e| (e.kind == Kind::XlsFormat).then_some(e)) {
-            if let Some(first) = first {
+        if let Err(first) = &r {
+            if first.kind == Kind::XlsFormat {
                 // 書き終わりの直前に読んだ可能性。1 秒おいて 1 度だけ読み直す
                 log::warn!(target: LOG, "xls を読めませんでした。1 秒おいて読み直します: {first}");
                 nap(self.parts.timing.reread);

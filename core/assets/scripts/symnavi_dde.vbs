@@ -11,7 +11,7 @@
 '   (2) a workbook arriving in our own (hidden) Excel instance
 '   (3) an unsaved workbook with sheet <sheetName> arriving in the user's running Excel
 ' and send [Close()] only after the data has been taken (or on timeout).
-' Output lines are parsed by symnavi.py (keep the keywords). Keep this file ASCII only.
+' Output lines are parsed by core/src/extract/symnavi.rs (keep the keywords). Keep this file ASCII only.
 Option Explicit
 
 Dim args: Set args = WScript.Arguments
@@ -35,7 +35,7 @@ If fso.FileExists(xlsPath) Then fso.DeleteFile xlsPath, True
 Dim xl: Set xl = CreateObject("Excel.Application")
 xl.Visible = False
 xl.DisplayAlerts = False
-' Tell Python which Excel is ours, so it can be closed even if this script is stopped
+' Tell the tool which Excel is ours, so it can be closed even if this script is stopped
 On Error Resume Next
 WScript.Echo "excel hwnd=" & xl.Hwnd
 Err.Clear

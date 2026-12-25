@@ -1,72 +1,64 @@
-# RNEConverter（Python 版）
+# RNEConverter
 
 SymNavi の RNE 問合せ結果を **SQLite (.sqlite3)** に変換して共有フォルダへ配布するツールです。
 旧 Excel VBA 版（仕掛.accdb を作っていたもの）の置き換えです。解析結果は `docs/01_現行VBA解析.md` にあります。
 
-- Python 標準ライブラリだけで動きます（sqlite3 / csv / logging / subprocess / tkinter）。
-- SymNavi の結果（Excel 97-2003 の .xls）は Python 標準ライブラリだけで読みます（`app/transform/xls_reader.py`）。VBScript（`cscript.exe`）+ ACE を使うのは、Excel 経由の DDE と、Python で読めない xls だった時の予備だけです。
-- SQLite への書込と共有フォルダへの配布は Python 直結です。
+- **RNEConverter.exe 1 つ（Rust）で動きます。** Python・Excel・VC++ 再頒布パッケージ・ネット接続は要りません。SQLite・画面の部品は exe に入っています。
+- 以前の Python 版の設定・認証・ログ・実行記録・配布済みの sqlite3 を**そのまま使います**（移行の作業は不要）。Python 版からの移行の設計・違い・試験は `docs/04_Rust全面移行.md`。
+- VBScript（`cscript.exe`）+ ACE を使うのは、Excel 経由の DDE と、ツールで読めない xls だった時の予備、accdb の移行だけです。
 
 ```
-Python (標準ライブラリ)
-  ├─ subprocess ── SymNavi.exe を起動 / 終了（PID で管理）
-  ├─ ctypes ────── Windows の DDE（user32.dll の DDEML）── SymNavi に [Open][Save BIFF][Close]（Excel は使わない）
-  ├─ xls_reader ── 結果の xls（BIFF8）→ TSV を Python だけで読む（ACE 不要）
-  ├─ subprocess ── cscript.exe ── app/extract/vbs/xls_to_tsv.vbs ── ADODB + ACE(Excel 8.0) ── 予備（Python で読めない xls の時だけ）
-  │               （設定で「Excel 経由」にした時だけ symnavi_dde.vbs ── 見えない Excel ── DDE。旧 VBA と同じ方式）
-  ├─ csv ───────── TSV を読む
-  ├─ transform ─── 列型を推定（日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）
-  ├─ sqlite3 ───── ローカル work に <出力名>.sqlite3 を生成（1 トランザクション、_meta 付き）
-  ├─ publisher ─── 共有フォルダへ tmp コピー → os.replace で差し替え（失敗時は世代ファイル + ポインタ）
-  └─ logging ───── ログの保存先（設定で指定。既定 <データの場所>\logs）にテキストログと実行記録
+RNEConverter.exe (Rust)
+  ├─ 画面 ───────── 窓（Tauri / WebView2。ポート不使用）／ブラウザ版（Axum、127.0.0.1 だけ）
+  ├─ 拡張 API ────── 32bit PowerShell ── SymNaviA.dll（既定。SymNavi の画面を使わない）
+  ├─ DDE ────────── SymNavi.exe を起動 / 終了（PID で管理）、[Open][Save BIFF][Copy][Close]（Excel は使わない）
+  ├─ xls / TSV ──── 結果の xls（BIFF8）・テキスト → TSV（ACE 不要）
+  │                （予備: cscript.exe ── xls_to_tsv.vbs / symnavi_dde.vbs ── ACE / Excel。旧 VBA と同じ方式）
+  ├─ transform ──── 列型を推定（日時 TEXT / 先頭ゼロ TEXT / INTEGER / REAL）
+  ├─ store ──────── ローカル work に sqlite3 / csv / parquet を生成（1 トランザクション、_meta 付き、Parquet は照合）
+  ├─ publisher ──── 共有フォルダへ tmp コピー → 差し替え（失敗時は世代ファイル）
+  └─ log ────────── ログの保存先にテキストログと実行記録
 ```
 
 ## フォルダ構成
 
 ```
 RNEConverter/
-├─ RNEConverter.exe     デスクトップ版（GitHub Actions が作る。ポートを使わない。docs/03_デスクトップ版.md）
-├─ Start.vbs            ブラウザ版の起動（予備。デスクトップ版と同時には動かない）
-├─ start.bat            診断起動（コンソール表示、引数をそのまま渡す）
-├─ start_app.py         Python 側の起動開始点
-├─ app/
-│  ├─ main.py           実行フロー
-│  ├─ config.py         設定読込・検証
-│  ├─ paths.py          データの場所（%USERPROFILE%\RNEConverter）
-│  ├─ locking.py        多重起動防止（ローカル / 共有）
-│  ├─ backup.py         旧 Ms1 のバックアップ
-│  ├─ progress.py       進捗表示（tkinter / コンソール）
-│  ├─ extract/          SymNavi 抽出（symnavi.py + vbs/）
-│  ├─ transform/        TSV 読取・型推定
-│  └─ store/            SQLite 生成・配布・読取ヘルパー
-├─ config/
-│  ├─ settings.json     動作設定
-│  ├─ rne_list.json     旧 Ms2（RNE ごとの出力定義）
-│  ├─ backup_list.json  旧 Ms1（バックアップ定義）
-│  └─ credentials.example.json
+├─ RNEConverter.exe     ツール本体（GitHub Actions が作る。配る時はここに置く）
+├─ Start.vbs            ブラウザ版の起動（予備。窓とは同時に動かない）
+├─ start.bat            診断起動（コンソール表示、引数をそのまま exe に渡す）
+├─ stop.bat             動いている画面（窓・ブラウザ版）を終わらせる
+├─ config/              既定の設定（settings.json・rne_list.json・backup_list.json・credentials.example.json）
 ├─ rne/                 RNE ファイル置き場（git 管理外）
-├─ src-tauri/          デスクトップ版の外枠（Rust / Tauri）
-├─ tools/accdb_to_sqlite.py   既存 accdb → sqlite3 の移行・検証
-├─ tools/desktop_smoke.py     デスクトップ版を起動して確かめる
-├─ tests/               単体テスト（python -m unittest discover -s tests -t .）
-└─ docs/                解析ドキュメント
+│   ─── ここから下は開発用。配る時は要らない ───
+├─ core/                処理のすべて（Rust）
+│  ├─ src/job.rs        実行の流れ
+│  ├─ src/extract/      SymNavi からの取り出し（拡張 API・DDE・小窓の見張り・クリップボード）
+│  ├─ src/transform/    xls / TSV の読取・型推定
+│  ├─ src/store/        SQLite・CSV・Parquet の生成、配布、読取
+│  ├─ src/web/          画面の API
+│  ├─ src/logsetup.rs・runlog.rs・diagnose.rs   ログ・実行記録・なぜなぜ分析
+│  ├─ assets/           画面（HTML / CSS / JS）・ps1・vbs（exe に組み込む）
+│  └─ tests/            移行前の出力との突き合わせ（golden/）・試験用の入力（fixtures/）
+├─ src-tauri/           入口: コマンド・窓（Tauri）・ブラウザ版（Axum）
+├─ tests/               exe を起動する試験（窓・画面・偽の SymNavi・Python の無い Windows）
+└─ docs/                解析・調査・設計
 ```
 
 **データの場所** `C:\Users\<利用者>\RNEConverter\`（環境変数 `RNE_CONVERTER_HOME` で変更可）に、config（画面で変えた設定 settings.json・RNE 一覧 rne_list.json・credentials.json）、runtime（ロック、last_run.json、待機画面）、logs（ログと実行記録）、work（SymNavi の一時ファイル）、backup（配布した sqlite3 の控え）を置きます。
 
 - **ツールのフォルダを新しい版に入れ替えても、設定・認証・ログは消えません。** ツールのフォルダの `config/` は既定値だけで、画面で変えた項目はデータの場所の `config/settings.json` に差分として残ります（新しい版で既定値が変わっても、変えていない項目には新しい既定値が効く）。
-- `%LOCALAPPDATA%` は使いません。Microsoft Store 版の Python はそこに作ったファイルを Python 専用の場所に隠すため、SymNavi・ブラウザ・エクスプローラーから見えなかった（記録が「見つかりません」、待機画面が止まる、SymNavi が保存できない、の原因）。以前 `%LOCALAPPDATA%\RNEConverter` にあった認証・ログ・記録・控えは、初回の起動で写します。
+- `%LOCALAPPDATA%` は使いません。以前 `%LOCALAPPDATA%\RNEConverter` にあった認証・ログ・記録・控えは、初回の起動で写します。
 - 何が必要で、何が作られるかは、実行タブの「入力と出力」と設定タブの「必要なもの」で一覧できます（RNE ファイルの場所と有無、SymNavi.exe、ログイン、出力先に書けるか、RNE ごとに作られるファイル）。
 
 ## セットアップ
 
-1. Python 3.8 以上を用意する（追加パッケージ不要）。
+1. `RNEConverter.exe` をツールのフォルダの直下（`Start.vbs` と同じ場所）に置く。ほかに入れるものは無い。
 2. `rne/` に RNE ファイルを置き、`config/rne_list.json` の `rne` / `output` / `key_columns` を合わせる。`key_columns`（画面の「キー列」）は任意で、SQLite に索引を作る列。空でも出力の中身は同じ（その列で探す時の速さだけが変わる）。
 3. `config/settings.json` の `output.save_dir`（配布先の共有フォルダ）と `symnavi.*` を確認する。
    ACE OLEDB が 32bit の場合は `cscript.path` を `C:\Windows\SysWOW64\cscript.exe` にする。
-4. SymNavi の ID / パスワードを登録する。どれか 1 つでよい。
-   - `Start.vbs` で画面を開き「設定」タブ →「認証」に入力して「保存」
-   - `start.bat` を実行すると、未登録ならその場で聞かれる（パスワードは画面に出ない）
+4. SymNavi の ID / パスワードを登録する。どちらかでよい。
+   - `RNEConverter.exe`（または `Start.vbs`）で画面を開き「設定」タブ →「認証」に入力して「保存」
    - `config/credentials.example.json` を `<データの場所>\config\credentials.json` にコピーして値を入れる（環境変数 `RNE_SYMNAVI_ID` / `RNE_SYMNAVI_PASS` でも可）
 5. `start.bat --check-config` で設定を検証する。
 
@@ -80,13 +72,13 @@ RNEConverter/
 
 ## 実行（ブラウザの画面・予備）
 
-- 通常: `Start.vbs` をダブルクリック → すぐに**起動の待機画面**が開き、段階（Python の起動 → アプリの読み込み → 設定の確認 → 画面の準備 → 接続の確認）と進み具合のバー、経過秒数が出る。準備ができたら自動で画面（`http://127.0.0.1:8741/`）に移る。起動できない時は理由とログの場所を表示する。
+- 通常: `Start.vbs` をダブルクリック → すぐに**起動の待機画面**が開き、段階（ツールの起動 → 設定の確認 → 画面の準備 → 接続の確認）と進み具合のバー、経過秒数が出る。準備ができたら自動で画面（`http://127.0.0.1:8741/`）に移る。起動できない時は理由とログの場所を表示する。
   - **実行タブ**: 一覧のチェックで作るファイルを選ぶ（外したファイルは前回のまま残る。選択は画面が覚える）、いまの設定の要約、実行前の確認（RNE が見つかるか、配布先に書けるか、認証が登録済みか）、実行・中断、全体と現在処理の進捗、RNE ごとの状態、前回の結果。
   - **履歴タブ**: 実行ごとの記録（全 PC 分を見られる）。失敗した実行を選ぶと、どの段階で止まったか・記録から分かる事実・前回成功時からの変化・再発の回数・原因の候補（確かめ方つき）が出る。「なぜなぜ分析シートをコピー」で Excel やメールに貼れる。詳しくは下の「エラーの後追い・なぜなぜ分析」。
   - **データ確認タブ**: 作ったファイル（SIKAHIKI / SIKALOT / SIKAODR）の中身を見る。どの列でも絞り込み、見出しを押すと並び替え（もう一度で逆順。数値は大きさの順、空欄は最後）。200 行ずつ前へ・次へ。配布先に届かない時は、この PC の控えを読む。見るだけで、ここからは直さない（実行のたびに作り直すため）。
   - **設定タブ**: 出力先（配布先フォルダ、CSV / Parquet 併出力、空値の扱いなど）／参照先（RNE フォルダ、抽出方式、SymNavi.exe、サーバー名）／RNE 一覧（RNE ごとに RNE ファイルを指定。名前だけなら RNE フォルダの中、フルパスならその場所。「選ぶ…」でどのフォルダからでも選べ、各行に実際の場所と「見つかりました／見つかりません」が保存前に出る）／ログ（保存先フォルダ・保持日数・詳しく記録する）／認証（ID・パスワード）。フォルダとファイルは「選ぶ…」で選べる。パスワードは画面に表示しない。
   - **ログタブ**: 起動してからのログと、いま書いているログファイルの場所。
-- **Start.vbs と start.bat の違い**: Start.vbs は先に待機画面を開き、待機画面が起動を見届けてから画面に移る（Python 自身はブラウザを開かない）。start.bat は Python が起動後に自分でブラウザを開く。どちらも、すでに画面が動いていれば新しく起動せずにその画面を開く。**動いている画面が古い版**（フォルダを入れ替えた後など）なら、古い画面を終了させて新しい版で起動し直す（実行中なら入れ替えない）。画面右上の `v0.2.0 (xxxxxxxx)` の括弧内が中身の指紋（build）で、ログ・実行記録にも残る。
+- **Start.vbs と start.bat の違い**: Start.vbs は先に待機画面を開き、待機画面が起動を見届けてから画面に移る（exe 自身はブラウザを開かない）。start.bat は exe が起動後に自分でブラウザを開く。どちらも、すでに画面が動いていれば新しく起動せずにその画面を開く。**動いている画面が古い版**（フォルダを入れ替えた後など）なら、古い画面を終了させて新しい版で起動し直す（実行中なら入れ替えない）。画面右上の `v1.0.0 (xxxxxxxx)` の括弧内が中身の指紋（build）で、ログ・実行記録にも残る。
 - 診断: `start.bat`（同じ画面を開き、コンソールにもログを出す）。`start.bat --run` で画面なしにすぐ実行、`--only SIKAHIKI` で 1 本だけ、`--check-config` で設定の検証だけ。
 - 終了: 画面右上の「ツールを終了」、または `stop.bat`。画面をすべて閉じると 2 分後に自動で終わる。画面が開いたまま問い合わせが無い時（ブラウザが裏のタブを眠らせた等）は 12 時間後に終わる（`settings.json` の `server.idle_exit_minutes`、既定 720）。PC のスリープ中は数えない（復帰してから数え直す）。ツールが終わっていたら、画面に「Start.vbs をもう一度起動してください」と出る。起動し直せば画面は自動でつながる。
 - 終了コード（start.bat --run）: 0 成功 / 1 一部失敗 / 2 設定エラー / 3 多重起動。詳細は履歴タブ、またはログの保存先（既定 `<データの場所>\logs\`）。
@@ -108,7 +100,7 @@ RNEConverter/
 
 ### 実行が「SymNavi の結果を待っています」で止まって見える時
 
-SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。SymNavi は起動直後（「Navigator クライアント」の小窓が出ている間）は命令を断るので、「忙しい」「処理しない」と返された時は、起動待ち秒数（設定 → 参照先 → 詳細）まで 1 秒おきに送り直します。SymNavi の小窓に出ている文字（ラベル・ボタン）もログに残します。SymNavi の「起動画面」（新規 / 開く / キャンセル）が出ていた時は、自動で「キャンセル」を押します（SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります）。SymNavi は普通に閉じます（強制終了するとサーバに接続が残り、しばらく次のログインができないことがあるため）。SymNavi は 1 回の実行で 1 回だけ起動し、すべての RNE を続けて処理します（2 本目からは起動・ログインを省く。設定 → 参照先 → 詳細 でオフにすると RNE ごとに起動）。続けて使った SymNavi が応答しない時は、自動で起動し直してやり直します。SymNavi 本体の調査結果は `docs/02_Navigator調査.md` にあります。保存は既定で旧 VBA と同じ **Excel 97-2003**（`<データの場所>\work\<出力名>.xls`）で頼み、できて大きさが落ち着くまで待ってから Python で読みます（ACE は使いません）。SymNavi はタブ区切りを指定しても xls で保存することがある（実機で確認）ため、指定した形式ではなく**ファイルの中身**で読み方を決めます（設定 → 参照先 → 詳細 →「SymNavi の保存形式」で タブ区切り / CSV も選べます）。SymNavi が「OK」だけの小窓（例:「集計値を…に保存できませんでした」）を出したら、文言を記録して OK を押します。直接の方式で保存できなかった時は、**旧 VBA と同じ Excel 経由に自動で切り替えて**やり直します（設定の変更は不要。この実行の残りの RNE も Excel 経由）。
+SymNavi とのやり取り（DDE）は、既定では **Excel を使わず** Windows の DDE を直接呼びます（設定 → 参照先 → 詳細 →「SymNavi との連携方式」）。命令（開く・保存・閉じる）ごとに、SymNavi が処理したか・「忙しい」と返したか・処理しなかったかをログに残します。SymNavi は起動直後（「Navigator クライアント」の小窓が出ている間）は命令を断るので、「忙しい」「処理しない」と返された時は、起動待ち秒数（設定 → 参照先 → 詳細）まで 1 秒おきに送り直します。SymNavi の小窓に出ている文字（ラベル・ボタン）もログに残します。SymNavi の「起動画面」（新規 / 開く / キャンセル）が出ていた時は、自動で「キャンセル」を押します（SymNavi のオプション → 画面タブ →「起動画面 表示する」をオフにすると出なくなります）。SymNavi は普通に閉じます（強制終了するとサーバに接続が残り、しばらく次のログインができないことがあるため）。SymNavi は 1 回の実行で 1 回だけ起動し、すべての RNE を続けて処理します（2 本目からは起動・ログインを省く。設定 → 参照先 → 詳細 でオフにすると RNE ごとに起動）。続けて使った SymNavi が応答しない時は、自動で起動し直してやり直します。SymNavi 本体の調査結果は `docs/02_Navigator調査.md` にあります。保存は既定で旧 VBA と同じ **Excel 97-2003**（`<データの場所>\work\<出力名>.xls`）で頼み、できて大きさが落ち着くまで待ってからツールが読みます（ACE は使いません）。SymNavi はタブ区切りを指定しても xls で保存することがある（実機で確認）ため、指定した形式ではなく**ファイルの中身**で読み方を決めます（設定 → 参照先 → 詳細 →「SymNavi の保存形式」で タブ区切り / CSV も選べます）。SymNavi が「OK」だけの小窓（例:「集計値を…に保存できませんでした」）を出したら、文言を記録して OK を押します。直接の方式で保存できなかった時は、**旧 VBA と同じ Excel 経由に自動で切り替えて**やり直します（設定の変更は不要。この実行の残りの RNE も Excel 経由）。
 
 「Excel 経由」（旧 VBA と同じ）にした時は、見えない Excel を 1 つ起動して命令を送り、毎秒「xls ファイル」「ツールの Excel に届いたブック」「開いている Excel に届いた保存前の Page1 ブック」を確かめます。
 
@@ -132,7 +124,7 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 ├─ runs\<YYYYMM>\rneconverter_<実行番号>.json    実行記録（履歴タブで見るもの。実行番号に日時と PC 名）
 └─ runs\rneconverter_index_<PC名>.jsonl          実行記録の一覧（1 実行 1 行）
 <データの場所>\logs\rneconverter\               出力パスが未設定・届かない時（同じ形）
-└─ rneconverter_crash_<PC名>.log                 Python ごと落ちた時の手がかり（faulthandler）
+└─ rneconverter_crash_<PC名>.log                 exe ごと落ちた時の手がかり
 ```
 
 - ログの決まり（日報複合ツールに合わせる）: 出力パスの下に `rneconverter` フォルダを作り、ファイル名は `rneconverter_` で始めて PC 名を入れる。出力パスが届かない時は、この端末の `logs\rneconverter\` に同じ形で書く（ログが書けないことで止めない）。前の場所・前の名前のログ（出力パスの直下・`RNEConverter` フォルダ・`index_<PC名>.jsonl`・`<実行番号>.json`）は移さない・消さない・もう書かない。履歴タブでは読む。ほかのツールのファイル・フォルダは読まない・消さない。古いログを消すのは、このツールの、この端末の分だけ。
@@ -147,9 +139,9 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 |---|---|
 | いつ・どこで・誰が | 実行番号、開始・終了・所要、PC 名、利用者、ツールの版、起動元（画面 / start.bat） |
 | 設定の控え | 配布先・RNE フォルダ・SymNavi の設定・待ち秒数・RNE 一覧など（**パスワードと ID は残さない**） |
-| 環境 | OS、Python（32/64bit）、作業フォルダの空き、**実行前後の EXCEL.EXE / SymNavi.exe / cscript.exe の数**（残ったプロセスは定番の原因） |
+| 環境 | OS、実行ファイル、作業フォルダの空き、**実行前後の EXCEL.EXE / SymNavi.exe / cscript.exe の数**（残ったプロセスは定番の原因） |
 | RNE ごと | RNE ファイルの場所・大きさ・更新日時、段階（抽出 → 変換 → 生成 → 配布）ごとの開始と所要秒、最後に出ていた表示、行数・列数 |
-| 失敗 | エラーコード、失敗した段階、メッセージ、原因の連鎖、トレースバック |
+| 失敗 | エラーコード、失敗した段階、メッセージ、原因の連鎖、詳細（プログラムの場所） |
 | ログ行 | その実行中のログ（SymNavi 連携の `connect` / `cmd` / `wait` 行を含む） |
 
 設定を画面から保存すると、**変わった項目（前 → 後）をログに書く**（パスワードは「変更」とだけ）。配布した `.sqlite3` の `_meta` にも `run_id` を入れるので、ファイルからどの実行で作られたかを辿れる。
@@ -180,18 +172,17 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 ## 出力
 
 配布先に `<output>.sqlite3` ができます。テーブル名は `仕掛`（`rne_list.json` の `table_name` で変更可）。
-`_meta` テーブルに生成時刻・元 RNE・行数・列型を記録します。読む側は `app/store/reader.py` の `read_all` / `read_meta` を参照してください（読み取り専用で開き、すぐ閉じる）。
+`_meta` テーブルに生成時刻・元 RNE・行数・列型を記録します。読む側は、読み取り専用で開き、読んだらすぐ閉じてください。
 
 ### 読む側のツール別の注意
 
 | 読む側 | SQLite の読み方 |
 |---|---|
-| Python | 標準の `sqlite3`。`app/store/reader.py` をそのまま使える |
 | Excel / VBA / Access | ACE では SQLite を読めない。SQLite ODBC ドライバを入れるか、設定タブ →「出力するファイル」で .csv にチェックを入れて `<出力名>.csv`（既定 cp932）を読む |
 | Power Query / BI ツール | `<出力名>.parquet`（設定タブ →「出力するファイル」で選ぶ）。ほかに ODBC ドライバ経由、CSV |
-| 他の Python ツール | `sqlite3` で直接。`_meta.generated_at` で鮮度を確認 |
+| 他の Python ツール（梱包資材総合ツールなど） | 今までどおり標準の `sqlite3` で直接。`_meta.generated_at` で鮮度を確認 |
 
-出力するファイルは設定タブ →「出力するファイル」で選びます（既定は `<出力名>.sqlite3` だけ。`.csv`・`.parquet`・`.current.json` は選んだ時だけ）。CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。Parquet（`<出力名>.parquet`）も同じ方式で置きます。標準ライブラリだけで書くので、追加のライブラリは要りません（GZIP 圧縮）。列の型は SQLite と同じ推定で、日時は文字列のままです。数値の列の空欄だけは、Parquet の決まりで空文字を入れられないため NULL になります。Parquet は配布の前に毎回読み戻し、SQLite と全行・全列が同じかを照合します（結果はログに「Parquet の照合 OK」）。違いがあれば、その RNE は失敗として知らせ、Parquet は配布しません（SQLite は配布済み）。
+出力するファイルは設定タブ →「出力するファイル」で選びます（既定は `<出力名>.sqlite3` だけ。`.csv`・`.parquet`・`.current.json` は選んだ時だけ）。CSV 併出力は SQLite と同じ値（同じ行・同じ列順）を、同じ差し替え方式で `<出力名>.csv` として置きます。Parquet（`<出力名>.parquet`）も同じ方式で置きます。書く処理は exe に入っています（GZIP 圧縮）。列の型は SQLite と同じ推定で、日時は文字列のままです。数値の列の空欄だけは、Parquet の決まりで空文字を入れられないため NULL になります。Parquet は配布の前に毎回読み戻し、SQLite と全行・全列が同じかを照合します（結果はログに「Parquet の照合 OK」）。違いがあれば、その RNE は失敗として知らせ、Parquet は配布しません（SQLite は配布済み）。
 
 ## python-web-tools（梱包資材総合ツール）との整合
 
@@ -206,7 +197,7 @@ SymNavi を起動したあと、ツールは **SymNavi の画面が出るまで�
 | 型は向こうで変換（to_text / to_real / to_int）。引当番号は文字列扱い | TEXT / INTEGER / REAL のどれでも読める。引当番号は先頭ゼロ保持のため TEXT |
 | 文字は UTF-8（CP932 も自動判定するが UTF-8 が本来） | UTF-8 |
 | WAL 不可（共有フォルダで開けない） | journal_mode=DELETE。WAL は設定検証で拒否 |
-| 読むときは手元に写してすぐ閉じる。上流が差し替えられずに `.pending_` が溜まる問題を避ける | 完成後に `os.replace` で差し替え。開かれていた場合だけ世代ファイルに逃がす |
+| 読むときは手元に写してすぐ閉じる。上流が差し替えられずに `.pending_` が溜まる問題を避ける | 完成後に差し替え。開かれていた場合だけ世代ファイルに逃がす |
 | 仕掛ロットに `BOX最終実績_設備名/板厚/板幅/板丈/枚本数` の列がある前提（2026-09-24 以降の RNE） | RNE が出す列をそのまま通す。受領した SIKALOTNOW.accdb は旧形式で、この列が無い。新しい RNE を使うこと |
 
 CSV は梱包資材総合ツールでは使いません（sqlite3 だけを探す）。CSV は Excel / VBA など SQLite を読めないツール向けです。
@@ -214,7 +205,7 @@ CSV は梱包資材総合ツールでは使いません（sqlite3 だけを探�
 ## 既存 accdb からの移行・検証
 
 ```
-python tools\accdb_to_sqlite.py --accdb \\srv\share\SIKAHIKINOW.accdb --out SIKAHIKINOW.sqlite3 --key 引当番号
+RNEConverter.exe --to-sqlite --accdb \\srv\share\SIKAHIKINOW.accdb --out SIKAHIKINOW.sqlite3 --key 引当番号
 ```
 
 ## 長時間放置・2重起動・複数起動の扱い
@@ -222,46 +213,38 @@ python tools\accdb_to_sqlite.py --accdb \\srv\share\SIKAHIKINOW.accdb --out SIKA
 | 場面 | 挙動 |
 |---|---|
 | 画面を開いたまま長時間放置 | DB 接続や共有フォルダのハンドルは持たない（実行のたびに開いて閉じる）。実行ボタンを押した時点で設定と認証情報を読み直す。ログは日付が変わると当日のファイルに切り替わる（保持日数は設定。既定 90 日）。ログファイルも開きっぱなしにしない。ログ欄は 2,000 行で古い行を捨てる |
-| 実行中に窓を閉じる | 「中断して閉じますか」を確認し、はいなら SymNavi と cscript を終了させてから閉じる。配布済みのファイルは残る。次の RNE には進まない |
-| Start.vbs を 2 回実行（窓の 2 重起動） | 2 つ目は「すでに画面が開いています」と案内して終了（`gui.lock`） |
+| 実行中に窓を閉じる | 「終了してよいか」を確認し、はいなら SymNavi・PowerShell・cscript を終了させてから閉じる。配布済みのファイルは残る。次の RNE には進まない |
+| 窓を 2 回開く | 新しく起動せず、開いている窓を前に出す（`instance.lock`） |
 | 同じ PC で実行が重なる（画面 + start.bat など） | 2 つ目の実行は「同じアプリが既に実行中です」で止まる（`app.lock`、PID の生死で残骸を回収） |
 | 別 PC から同じ共有フォルダへ同時に配布 | 共有フォルダの `.rneconverter.lock` で排他。相手が異常終了して残った場合は 120 分で回収 |
 | 異常終了でロックが残った | ローカルは PID が死んでいれば回収、共有は経過時間で回収 |
-| ブラウザ | 本ツールはブラウザを使わない。該当なし |
 
-## 画面のテスト（手動）
+## 作り方と試験
 
-`tests/manual/` に、仮想ディスプレイ（Linux は `xvfb-run -a`）または実機で動かす画面のチェックがあります。
-
-- `gui_smoke_check.py`: 設定タブの保存 → JSON 反映、実行タブの実行 → sqlite3 / csv の配布、窓の 2 重起動ロック
-- `gui_tabs_check.py`: 旧画面（tkinter、`--gui`）で、実行中に設定タブへ切り替えて保存・再実行ボタン連打・再読込をしても進捗と完了通知が届くことを確認
-
-ブラウザ画面の試験:
-
-- `tests/test_web.py`（単体テストに含まれる）: サーバーを立てて API を 2 つのクライアント（= 2 タブ）から叩く。実行の重複拒否、設定の競合、中断、2 重起動、終了、自動終了、トークンと Host の確認。
-- `tests/browser/two_tabs.js`: 実際の Chromium でタブを 2 つ開いて操作する（Node.js と playwright が必要。ツール本体には不要）。
-- `tests/browser/pick.js`: 実行タブのチェックで選んだファイルだけが作られることを実際の Chromium で確かめる。
+exe は GitHub Actions（`.github/workflows/windows.yml`）が作ります。成果物 `RNEConverter-windows` に入っています。押すたびに下の試験を Windows の上で全部流します。
 
 ```
-python tests\browser\prepare.py C:\temp\rne_webtest
-node tests\browser\two_tabs.js C:\temp\rne_webtest
+cargo test --workspace                               # 部品の試験と、移行前の出力との突き合わせ
+cargo build                                          # デバッグ版
+node tests/browser/run_all.js                        # 画面の試験 6 本（Chromium。Node.js と playwright が必要）
+node tests/desktop_smoke.js target/debug/RNEConverter     # 窓・進捗の小窓・排他・stop（Linux は xvfb-run -a を前に付ける）
+node tests/windows/e2e.js …                          # 偽の SymNavi と 32bit DLL を相手に取り出しを通す（使い方はファイルの先頭）
 ```
 
 ## 設計上の判断（確認事項への対応）
 
 | 確認事項 | 対応 |
 |---|---|
-| DB 接続方式 | Python 標準 `sqlite3` に直結。ACE / ADO は xls 読取と accdb 移行だけ |
+| DB 接続方式 | exe に入れた SQLite に直結。ACE / ADO は xls 読取と accdb 移行だけ |
 | SQL 方言・データ型 | 実値から TEXT / INTEGER / REAL を推定。日時は ISO 文字列のまま、先頭ゼロは TEXT。`type_overrides` で強制可 |
 | 複数 PC からの共有アクセス | 書くのはコンバータ 1 台だけ（案A）。読む側は読み取り専用 |
 | 書き込み競合 | 生成はローカルで行い、完成後に共有フォルダへ差し替え。共有フォルダ上で書き足さない |
 | Access 特有の処理 | ADOX / Recordset / laccdb は廃止 |
-| 長時間放置・接続保持 | バッチは処理ごとに接続を開閉して終了する。常駐しない |
+| 長時間放置・接続保持 | 処理ごとに接続を開閉する。接続を持ったまま待たない |
 | 古いデータ | `_meta.generated_at` で鮮度が分かる。配布は必ず完成品 |
-| セッション・ブラウザ | 該当なし（ブラウザを使わない） |
-| メモリ・ハンドル・ロック | with / finally で必ず閉じる。cscript は timeout 付き。SymNavi は PID で終了 |
+| メモリ・ハンドル・ロック | 使い終わると必ず閉じる（Rust の所有権）。cscript は timeout 付き。SymNavi は PID で終了 |
 | 日付変更・マスタ更新 | 設定は実行ごとに読む。一時ファイル名は時刻 + PID |
-| SQLite のロック / database is locked | 書込は 1 プロセス・1 トランザクション。読む側は `reader.with_retry` で待って再試行 |
+| SQLite のロック / database is locked | 書込は 1 プロセス・1 トランザクション。読む側は少し待って再試行 |
 | 同時更新によるデータ消失 | 同時更新が存在しない構成（単一ライター） |
 | 書込待ち・リトライ | 差し替えは `replace_retries` 回、失敗時は世代ファイル（`.current.json` は `output.write_pointer` を選んだ時だけ） |
 | 読取中に別 PC が書く | 差し替え方式なので読む側は常に完成ファイルを見る。開いたままにしないこと |

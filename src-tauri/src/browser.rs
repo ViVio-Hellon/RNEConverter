@@ -111,7 +111,12 @@ fn join_running(p: &AppPaths, o: &Opts, open: bool, replaced: bool) -> i32 {
     if health.is_none() && !replaced {
         // 起動の途中かもしれないので少し待つ。それでも応答しなければ、応答しなくなった前回の画面（自分のもの）
         // なので終わらせて起動し直す（ロックの PID は起動時刻まで確かめてあり、別のプログラムではない）
+        // （Windows は、閉じたポートへの接続が断られるまで 1 回 2 秒かかる。全部で 10 秒までにする）
+        let t0 = Instant::now();
         for _ in 0..10 {
+            if t0.elapsed() > Duration::from_secs(8) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(500));
             let url = read_lock(&p.runtime.join("server.json")).and_then(|v| v["url"].as_str().map(str::to_string)).unwrap_or_default();
             health = probe(&url, &p.app_id, Duration::from_secs(2));

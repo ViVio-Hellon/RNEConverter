@@ -501,3 +501,18 @@ fn サーバー節の既定と変更() {
     let c = server_config(&b.app.paths);
     assert_eq!((c.port, c.port_retry, c.idle_exit_minutes, c.open_browser), (8741, 5, 30, true));
 }
+
+#[test]
+fn 配布先に届かなくてもこの_pc_の控えを見せる() {
+    let b = bench("noshare");
+    let (t, _) = b.tabs();
+    t.post("/api/run", &json!({}));
+    t.wait_done();
+    std::fs::remove_dir_all(&b.share).unwrap();
+    std::fs::write(&b.share, "フォルダではない").unwrap(); // 中を見ようとすると OS のエラーになる
+    let (code, l) = t.get("/api/data/list");
+    let items = l["items"].as_array().unwrap();
+    assert_eq!(code, 200, "{l}");
+    assert!(items.iter().all(|i| i["exists"] == true && i["where"] != "配布先"), "{l}");
+    assert_eq!(t.get("/api/data/rows?name=A").0, 200);
+}

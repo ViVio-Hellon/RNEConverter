@@ -1,5 +1,7 @@
 # RNEConverter 現行VBA解析
 
+> これは当時の記録です。文中の Python 版は、その後 Rust の exe に全面移行しました（`04_Rust全面移行.md`）。
+
 - 解析日: 2026-09-27（2026-09-28 実データ解析を追加）
 - 対象: VBA エクスポート `Private_Sub_Workbook_Open.txt`（1,398 行・63 プロシージャ・7 モジュール相当）、RNE 定義ファイル 1 本（Shift-JIS）、出力 accdb 3 本（SIKAHIKINOW / SIKALOTNOW / SIKAODRNOW）、汎用 Web アプリ作成基盤仕様書
 - 位置づけ: 実装前の棚卸し。移行方針の決定に必要な論点と確認事項をまとめる。

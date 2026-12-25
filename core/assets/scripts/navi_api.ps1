@@ -1,11 +1,11 @@
 # Navigator Extended API (SymNaviA.dll) probe. Runs in 32-bit PowerShell (SymNaviA.dll is 32-bit).
-# Called by app/extract/naviapi.py. Inputs come from environment variables (the password is never on the command line):
+# Called by core/src/extract/naviapi.rs. Inputs come from environment variables (the password is never on the command line):
 #   RNE_NAVI_DLL     full path of SymNaviA.dll (usually C:\NAVICL\Rtl\SymNaviA.dll)
 #   RNE_NAVI_BIN     folder with the Navigator DLLs (usually C:\NAVICL\bin)
 #   RNE_NAVI_ID / RNE_NAVI_PASS / RNE_NAVI_SERVER   login
 #   RNE_NAVI_JOBS    JSON file: [{"tag": "...", "rne": "C:\...\x.RNE", "out": "C:\...\x.api.txt"}, ...]
 #   RNE_NAVI_RESULT  JSON file to write the result to
-# Every step prints one line "step name=... tag=... sec=... rc=... err=..." so Python can show progress and keep a record.
+# Every step prints one line "step name=... tag=... sec=... rc=... err=..." so the tool can show progress and keep a record.
 # Records are written to "out" as UTF-8, one record per line (CR/LF inside a record are written as \r \n).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # keep CLIXML progress records off stdout

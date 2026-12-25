@@ -1,5 +1,3 @@
-__pycache__/
-*.pyc
 *.sqlite3
 *.sqlite3.tmp-*
 *.tsv
@@ -11,8 +9,6 @@ __pycache__/
 rne/*
 !rne/.gitkeep
 config/credentials.json
-config/python_path.txt
-.venv/
 work/
 /target/
 /tests/windows/target/

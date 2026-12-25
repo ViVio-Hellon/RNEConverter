@@ -1,5 +1,7 @@
 # SymNavi（Interstage Navigator クライアント）の調査
 
+> これは当時の記録です。文中の `app/…` は、今は `core/src/…` にあります（`04_Rust全面移行.md`）。
+
 `C:\NAVICL\bin` 一式（利用者提供の bin.zip）を読んで分かったこと。製品のファイル（exe・dll・ヘルプ）はリポジトリに入れていない。
 
 ## 1. 正体

@@ -82,6 +82,14 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
   r = run(["--only", "NAI"]);
   check("対象が無ければ rc=1", r.status === 1, `rc=${r.status}`);
 
+  const SETTINGS = path.join(HOME, "config/settings.json"), saved = text(SETTINGS);
+  fs.writeFileSync(SETTINGS, saved.replace("tsv_dir", "symnavi"));
+  r = run(["--run"]);
+  fs.writeFileSync(SETTINGS, saved);
+  check("SymNavi の認証が未登録なら、設定タブでの登録を案内して rc=2", r.status === 2 && (r.stdout + r.stderr).includes("「設定」タブ"), `rc=${r.status}`);
+  r = run(["--nai"]);
+  check("知らない引数は rc=2", r.status === 2, `rc=${r.status}`);
+
   // ---- 窓 ----
   const w = start([]);
   let web = null, w2 = null;
@@ -109,6 +117,7 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
     const url = (srv && srv.url) || "http://127.0.0.1:8791/";
     const health = await fetch(new URL("api/health", url)).then((x) => x.json()).catch((e) => ({ error: String(e) }));
     check("ブラウザ版が起動して応答する", health.ready === true && health.mode === "browser", JSON.stringify(health));
+    check("待機画面に 100% と画面の場所が伝わる", /"pct": 100, "url": "http:\/\/127/.test(text(path.join(HOME, "runtime/boot_state.js"))), text(path.join(HOME, "runtime/boot_state.js")).slice(0, 200));
     check("待ち受けはこの PC の中だけ（127.0.0.1）", new URL(url).hostname === "127.0.0.1");
     w2 = start([]);
     await sleep(6000); shot("blocked");

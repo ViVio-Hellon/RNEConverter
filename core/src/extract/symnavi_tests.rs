@@ -235,12 +235,15 @@ impl Clipboard for FakeClip {
     }
 }
 
+/// 呼ばれたスクリプトの名前と引数
+type Calls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
 /// symnavi_dde.vbs / xls_to_tsv.vbs の代わり。lines を順に流し、結果を作る
 #[derive(Clone, Default)]
 struct FakeVbs {
     lines: Vec<&'static str>,
     timeout: bool,
-    calls: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+    calls: Calls,
 }
 impl Vbs for FakeVbs {
     fn run(&self, script: &str, args: &[String], on_line: OnLine) -> Result<()> {

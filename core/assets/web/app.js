@@ -790,7 +790,7 @@
   });
 
   // ---------------- フォルダ / ファイル選択 ----------------
-  const picker = { kind: "dir", ext: "", onChoose: null, path: "" };
+  const picker = { kind: "dir", ext: "", onChoose: null, path: "", seq: 0 };
   function openPicker(opt) {
     picker.kind = opt.kind; picker.ext = opt.ext || ""; picker.onChoose = opt.onChoose;
     $("picker-title").textContent = opt.kind === "dir" ? "フォルダを選ぶ" : "ファイルを選ぶ";
@@ -801,10 +801,14 @@
   }
   async function browse(path) {
     const ul = $("picker-list"); ul.textContent = ""; ul.appendChild(el("li", "muted", "読み込み中…"));
+    // 続けて別の場所を開いた時は、後から届いた前の応答で上書きしない。待つ間に打ち込まれた場所も消さない
+    const seq = ++picker.seq, typed = $("picker-path").value;
     const r = await api(`/api/fs?path=${encodeURIComponent(path)}&ext=${encodeURIComponent(picker.ext)}`);
+    if (seq !== picker.seq) return;
     ul.textContent = "";
-    if (!r.ok) { ul.appendChild(el("li", "muted", r.data.error || "開けません")); $("picker-path").value = path; return; }
-    picker.path = r.data.path; picker.parent = r.data.parent; $("picker-path").value = r.data.path;
+    const show = (v) => { if ($("picker-path").value === typed) $("picker-path").value = v; };
+    if (!r.ok) { ul.appendChild(el("li", "muted", r.data.error || "開けません")); show(path); return; }
+    picker.path = r.data.path; picker.parent = r.data.parent; show(r.data.path);
     $("picker-up").disabled = r.data.parent === null || r.data.parent === undefined;
     const join = (a, b) => (!a ? b : a.replace(/[\\/]+$/, "") + (a.includes("\\") || /^[A-Z]:/i.test(a) ? "\\" : "/") + b);
     r.data.dirs.forEach((d) => { const li = el("li"); const b = el("button", "", "▸ " + d); b.type = "button"; b.addEventListener("click", () => browse(r.data.path ? join(r.data.path, d) : d)); li.appendChild(b); ul.appendChild(li); });

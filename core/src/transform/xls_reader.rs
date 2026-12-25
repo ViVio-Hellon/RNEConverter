@@ -118,7 +118,9 @@ fn ole_stream(data: &[u8], names: &[&str]) -> Result<Vec<u8>> {
     // ディレクトリ
     let dir = ole.read(first_dir)?;
     let entries: Vec<(String, u8, u32, u32)> = dir
-        .chunks_exact(128)
+        .as_chunks::<128>()
+        .0
+        .iter()
         .map(|e| {
             let len = (u16::from_le_bytes([e[0x40], e[0x41]]) as usize).saturating_sub(2).min(64);
             let at = |o: usize| u32::from_le_bytes(e[o..o + 4].try_into().unwrap());

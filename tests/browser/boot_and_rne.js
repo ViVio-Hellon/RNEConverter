@@ -71,9 +71,14 @@ function prepareLoading() {   // Start.vbs がすること
   const other = path.join(DIR, "other_rne");
   fs.mkdirSync(other, { recursive: true });
   fs.writeFileSync(path.join(other, "SIKAHIKI_TEST.RNE"), "x");
+  // 最初の一覧の応答をわざと遅らせる（遅い共有フォルダ）。後から届いても、選び直した場所の表示を上書きしないこと
+  let slow = true;
+  await L.route("**/api/fs?*", async (rt) => { if (slow) { slow = false; await sleep(600); } await rt.continue().catch(() => {}); });
   await L.click('#rne-rows tr:nth-child(1) .rne-file button');
   await L.fill("#picker-path", other); await L.click("#picker-go");
   await L.waitForSelector("#picker-list li.file button");
+  await sleep(900);
+  check("前の場所の一覧が遅れて届いても、選び直した場所のまま", (await L.inputValue("#picker-path")) === other && (await L.textContent("#picker-list")).includes("SIKAHIKI_TEST.RNE"));
   await L.click("#picker-list li.file button");
   const val = await L.inputValue('#rne-rows tr:nth-child(1) [data-f="rne"]');
   check("別フォルダのファイルを選ぶとフルパスで入る", val === path.join(other, "SIKAHIKI_TEST.RNE"), val);
