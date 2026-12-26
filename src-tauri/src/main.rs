@@ -6,7 +6,8 @@
 //!
 //! 処理はすべて `rneconverter-core` にあり、どの入口からも同じものを呼ぶ。
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// 黒い画面を出さない（デバッグ版も。取り違えて使っても出ないように）。コンソールから起動した時の表示は attach_console が受け持つ
+#![windows_subsystem = "windows"]
 
 mod browser;
 mod cli;

@@ -73,6 +73,11 @@ const cscript = (f) => spawnSync("cscript.exe", ["//Nologo", f], { env, encoding
 const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { env, cwd: APP, encoding: "utf8", timeout: 90000 });
 
 (async () => {
+  if (WIN) {   // PE の見出しの Subsystem: 2 = 窓、3 = コンソール（開くと黒い画面が一緒に出る）
+    const b = fs.readFileSync(EXE), kind = b.readUInt16LE(b.readUInt32LE(60) + 24 + 68);
+    check("ダブルクリックしても黒い画面が出ない種類の exe", kind === 2, `subsystem=${kind}`);
+  }
+
   // ---- 変換（コンソール・進捗の小窓） ----
   let r = run(["--run"]);
   check("--run で変換でき、rc=0", r.status === 0 && fs.existsSync(path.join(SHARE, "A.sqlite3")), `rc=${r.status}`);

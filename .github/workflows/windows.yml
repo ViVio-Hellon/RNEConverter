@@ -30,7 +30,7 @@ jobs:
         run: cargo build
       - uses: actions/upload-artifact@v6
         with:
-          name: debug-exe
+          name: test-only-debug
           path: target/debug/RNEConverter.exe
           if-no-files-found: error
 
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
-          name: debug-exe
+          name: test-only-debug
           path: out
       - run: |
           npm install --prefix .. --no-save playwright
