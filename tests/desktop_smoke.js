@@ -129,7 +129,17 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
     if (WIN) { r = bat("start.bat --no-browser"); check("start.bat で 2 つ目を起動しても、動いている画面を使って終わる", r.stdout.includes("exit code: 0"), r.stdout.slice(-300)); }
     r = run(["--stop"]);
     check("--stop でブラウザ版が終わる", r.status === 0 && !!(await until(() => !processes().has(health.pid), 30)), `rc=${r.status}`);
-    if (WIN) { r = bat("start.bat --check-config"); check("start.bat でコンソールに出て、終了コードが伝わる", r.stdout.includes("exit code: 0") && /設定/.test(r.stdout), r.stdout.slice(-400)); }
+    if (WIN) {
+      const shows = (t) => t.includes("exit code: 0") && t.includes("設定");
+      r = bat("start.bat --check-config");
+      check("start.bat の出力をほかのプログラムが受け取れ、終了コードが伝わる", shows(r.stdout), r.stdout.slice(-400));
+      const f = path.join(TMP, "out.txt"), scr = path.join(TMP, "screen.txt");
+      bat(`start.bat --check-config > "${f}" 2>&1`);
+      check("start.bat … > ファイル で書き出せる", shows(text(f)), text(f).slice(-400));
+      // 新しい黒い画面を本当に開いて、映った文字を読む
+      spawnSync("powershell", ["-NoProfile", "-Command", `$p = Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File "${path.join(ROOT, "tests/windows/console.ps1")}" "start.bat --check-config" "${scr}"' -PassThru; if (-not $p.WaitForExit(50000)) { $p.Kill() }`], { env, cwd: APP, encoding: "utf8", timeout: 80000 });
+      check("start.bat の様子が黒い画面に出る", text(scr).includes("exit code: 0") && text(scr).split("\n").filter((l) => l.trim()).length >= 3, text(scr).slice(-400));
+    }
   } finally {
     for (const p of [w, web, w2]) if (p && alive(p)) p.kill();
   }
