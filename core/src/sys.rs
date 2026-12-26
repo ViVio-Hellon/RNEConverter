@@ -196,8 +196,23 @@ mod os {
     /// 呼び出し元のコンソール（start.bat・コマンドプロンプト）に出力をつなぐ。
     /// exe は窓のアプリとして作ってあるので、自分からつながないと何も表示されない
     pub fn attach_console() {
-        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_CHAR, FILE_TYPE_UNKNOWN};
+        use windows_sys::Win32::System::Console::{
+            AttachConsole, GetConsoleMode, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        // AttachConsole は、start.bat の `> 記録.txt` や `| find` で渡された出力先もコンソールに置き換えるので、つないだ後に戻す
+        unsafe {
+            let given = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|n| (n, GetStdHandle(n))).map(|(n, h)| (n, h, GetFileType(h)));
+            if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+                return;
+            }
+            for (n, h, kind) in given {
+                let console = kind == FILE_TYPE_CHAR && GetConsoleMode(h, &mut 0) != 0; // nul は文字の装置だがコンソールではない
+                if kind != FILE_TYPE_UNKNOWN && !console {
+                    SetStdHandle(n, h);
+                }
+            }
+        }
     }
 
     pub fn alert(title: &str, text: &str) {

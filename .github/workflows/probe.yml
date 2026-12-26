@@ -28,15 +28,20 @@ jobs:
           foreach ($f in 'a','b') { Add-Content "$f.bat" '@echo code: %ERRORLEVEL%' -Encoding ascii }
           foreach ($f in 'a','b') { "== pipe $f"; cmd /d /c "$f.bat 2>&1 < nul" | Out-String }
           foreach ($f in 'a','b') { cmd /d /c "$f.bat > $f.txt 2>&1 < nul"; "== file $f"; Get-Content "$f.txt" }
+          cmd /d /c "a.bat > nul 2>&1"
           Set-Content inner.ps1 @'
+          "start" | Out-File "$PSScriptRoot\stage.txt"
           cmd /d /c "$PSScriptRoot\a.bat"
           cmd /d /c "$PSScriptRoot\b.bat"
           Start-Sleep 1
           try {
-          $r = $Host.UI.RawUI; $rect = New-Object System.Management.Automation.Host.Rectangle 0,0,($r.BufferSize.Width-1),($r.CursorPosition.Y)
+          $r = $Host.UI.RawUI; "size $($r.BufferSize) cur $($r.CursorPosition)" | Out-File "$PSScriptRoot\stage.txt" -Append
+          $rect = New-Object System.Management.Automation.Host.Rectangle 0,0,($r.BufferSize.Width-1),($r.CursorPosition.Y)
           $c = $r.GetBufferContents($rect); $o = for ($y=0; $y -lt $c.GetLength(0); $y++) { -join (0..($c.GetLength(1)-1) | % { $c[$y,$_].Character }) }
           } catch { $o = "$_" }
-          $o | Out-File "$PSScriptRoot\con.txt" -Encoding utf8
+          $o | Out-File "$PSScriptRoot\stage.txt" -Append
           '@
-          Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File $pwd\inner.ps1" -Wait
-          "== screen"; Get-Content con.txt -Encoding utf8 | ? { $_.Trim() }
+          Get-Content inner.ps1 -TotalCount 3
+          $p = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File inner.ps1" -PassThru -WorkingDirectory "$pwd"
+          $p.WaitForExit(40000); "exit $($p.ExitCode)"
+          "== screen"; Get-Content stage.txt | ? { $_.Trim() }
