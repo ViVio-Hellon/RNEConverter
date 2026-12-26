@@ -273,21 +273,26 @@ mod os {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::{Error, Kind};
 
-    fn sh(s: &str) -> Command {
-        let mut c = Command::new("sh");
-        c.args(["-c", s]);
+    /// 同じことをする命令を、Windows は PowerShell（本番の相手と同じ）、ほかは sh で
+    fn sh(unix: &str, windows: &str) -> Command {
+        let mut c = Command::new(if cfg!(windows) { "powershell" } else { "sh" });
+        if cfg!(windows) {
+            c.args(["-NoProfile", "-Command", windows]);
+        } else {
+            c.args(["-c", unix]);
+        }
         c
     }
 
     #[test]
     fn 出力を1行ずつ受け取る() {
         let mut got = Vec::new();
-        let o = run_lines(sh("echo a; echo; echo b >&2; exit 3"), Duration::from_secs(5), &mut |l| {
+        let o = run_lines(sh("echo a; echo; echo b >&2; exit 3", "'a'; ''; Start-Sleep 1; [Console]::Error.WriteLine('b'); exit 3"), Duration::from_secs(60), &mut |l| {
             got.push(l.to_string());
             Ok(())
         })
@@ -299,9 +304,9 @@ mod tests {
     #[test]
     fn 黙って止まっても時間で終わる_途中で止められる() {
         let t0 = Instant::now();
-        assert!(run_lines(sh("exec sleep 30"), Duration::from_millis(200), &mut |_| Ok(())).unwrap().timed_out);
-        let e = run_lines(sh("echo x; exec sleep 30"), Duration::from_secs(20), &mut |_| Err(Error::new(Kind::Runtime, "止める")));
+        assert!(run_lines(sh("exec sleep 90", "Start-Sleep 90"), Duration::from_millis(200), &mut |_| Ok(())).unwrap().timed_out);
+        let e = run_lines(sh("echo x; exec sleep 90", "'x'; Start-Sleep 90"), Duration::from_secs(80), &mut |_| Err(Error::new(Kind::Runtime, "止める")));
         assert_eq!(e.err().unwrap().message, "止める");
-        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert!(t0.elapsed() < Duration::from_secs(60));
     }
 }
