@@ -28,7 +28,10 @@ for (const d of [APP, HOME, SHARE, path.join(APP, "rne"), path.join(HOME, "confi
 const EXE = path.join(APP, "RNEConverter" + (WIN ? ".exe" : ""));
 fs.copyFileSync(process.argv[2], EXE);
 for (const f of ["Start.vbs", "start.bat", "stop.bat"]) fs.copyFileSync(path.join(ROOT, f), path.join(APP, f));
-fs.cpSync(path.join(ROOT, "config"), path.join(APP, "config"), { recursive: true });
+// Windows の Node.js の cpSync は、日本語を含むコピー先で写せないことがあるので 1 つずつ写す
+fs.mkdirSync(path.join(APP, "config"));
+for (const f of fs.readdirSync(path.join(ROOT, "config"))) fs.copyFileSync(path.join(ROOT, "config", f), path.join(APP, "config", f));
+if (!fs.existsSync(path.join(APP, "config/settings.json"))) throw new Error("試験の準備ができていません（config を写せない）");
 fs.copyFileSync(path.join(ROOT, "core/tests/fixtures/SAMPLE.tsv"), path.join(APP, "rne/A.tsv"));
 fs.writeFileSync(path.join(APP, "rne/A.RNE"), "x");
 fs.writeFileSync(path.join(HOME, "config/settings.json"), JSON.stringify({ extract: { mode: "tsv_dir" }, output: { save_dir: SHARE, replace_wait_sec: 0 }, server: { port: 8791, open_browser: false } }));
