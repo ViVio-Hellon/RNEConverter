@@ -1,0 +1,31 @@
+name: probe
+on: push
+jobs:
+  probe:
+    runs-on: windows-latest
+    permissions: { actions: read, contents: read }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with: { name: RNEConverter-windows, path: ., run-id: 51868926432, github-token: "${{ github.token }}" }
+      - shell: powershell
+        run: |
+          $env:RNE_CONVERTER_HOME = "$pwd\h"
+          Set-Content a.bat '@"%~dp0RNEConverter.exe" --version' -Encoding ascii
+          Add-Content a.bat '@echo code: %ERRORLEVEL%' -Encoding ascii
+          Set-Content b.bat '@start "" /b /wait "%~dp0RNEConverter.exe" --version' -Encoding ascii
+          Add-Content b.bat '@echo code: %ERRORLEVEL%' -Encoding ascii
+          Set-Content c.bat '@"%~dp0RNEConverter.exe" --nai' -Encoding ascii
+          Add-Content c.bat '@echo code: %ERRORLEVEL%' -Encoding ascii
+          foreach ($f in 'a','b','c') { "== pipe $f"; cmd /d /c "$f.bat 2>&1 < nul" | Out-String }
+          foreach ($f in 'a','b','c') { cmd /d /c "$f.bat > $f.txt 2>&1 < nul"; "== file $f"; Get-Content "$f.txt" }
+          Set-Content inner.ps1 @'
+          foreach ($f in 'a','b','c') { "== console $f"; & cmd /d /c "$pwd\$f.bat" | Out-Default }
+          cmd /d /c "echo == raw & a.bat & b.bat & c.bat"
+          $r = $Host.UI.RawUI; $rect = New-Object System.Management.Automation.Host.Rectangle 0,0,($r.BufferSize.Width-1),$r.CursorPosition.Y
+          $c = $r.GetBufferContents($rect); $o = for ($y=0; $y -lt $c.GetLength(0); $y++) { -join (0..($c.GetLength(1)-1) | % { $c[$y,$_].Character }) }
+          $o | Out-File con.txt -Encoding utf8
+          '@
+          Start-Process conhost.exe "powershell -NoProfile -ExecutionPolicy Bypass -File $pwd\inner.ps1" -WorkingDirectory $pwd -Wait
+          Start-Sleep 5
+          "== screen"; Get-Content con.txt -Encoding utf8 | ? { $_.Trim() }
