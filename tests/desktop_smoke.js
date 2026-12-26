@@ -133,9 +133,9 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
       const shows = (t) => t.includes("exit code: 0") && t.includes("設定");
       r = bat("start.bat --check-config");
       check("start.bat の出力をほかのプログラムが受け取れ、終了コードが伝わる", shows(r.stdout), r.stdout.slice(-400));
-      const f = path.join(TMP, "out.txt"), scr = path.join(TMP, "screen.txt");
-      bat(`start.bat --check-config > "${f}" 2>&1`);
-      check("start.bat … > ファイル で書き出せる", shows(text(f)), text(f).slice(-400));
+      const f = path.join(APP, "out.txt"), scr = path.join(TMP, "screen.txt");
+      r = bat("start.bat --check-config > out.txt 2>&1");   // 引用符は node が書き換えるので使わない
+      check("start.bat … > ファイル で書き出せる", shows(text(f)), `${text(f).slice(-400)} ${r.stderr}`);
       // 新しい黒い画面を本当に開いて、映った文字を読む
       spawnSync("powershell", ["-NoProfile", "-Command", `$p = Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File "${path.join(ROOT, "tests/windows/console.ps1")}" "start.bat --check-config" "${scr}"' -PassThru; if (-not $p.WaitForExit(50000)) { $p.Kill() }`], { env, cwd: APP, encoding: "utf8", timeout: 80000 });
       check("start.bat の様子が黒い画面に出る", text(scr).includes("exit code: 0") && text(scr).split("\n").filter((l) => l.trim()).length >= 3, text(scr).slice(-400));
