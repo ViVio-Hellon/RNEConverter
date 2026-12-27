@@ -378,7 +378,12 @@ fn stderr(ls: &[String], e: &std::io::Error) {
 struct Console;
 impl Sink for Console {
     fn emit(&self, r: &Rec) {
-        let _ = writeln!(std::io::stdout(), "{}", format_line(r));
+        // ランチャー管理下の標準出力は通知だけに使う
+        if crate::control::launcher() {
+            crate::control::err_line(&format_line(r));
+        } else {
+            crate::control::out_line(&format_line(r));
+        }
     }
 }
 

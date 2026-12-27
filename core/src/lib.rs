@@ -5,6 +5,7 @@ pub mod bootstate;
 pub mod buildinfo;
 pub mod config;
 pub mod config_store;
+pub mod control;
 pub mod cp932;
 pub mod diagnose;
 pub mod error;

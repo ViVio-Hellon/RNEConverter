@@ -11,6 +11,7 @@
 
 mod browser;
 mod cli;
+mod control;
 mod pages;
 mod window;
 
@@ -25,6 +26,7 @@ use rneconverter_core::logsetup;
 use rneconverter_core::paths::{app_root, read_app_id, AppPaths};
 use rneconverter_core::progress::{ConsoleReporter, Reporter};
 use rneconverter_core::runlog::RunRecorder;
+use rneconverter_core::control::{err_line, out_line};
 use rneconverter_core::{buildinfo, import, sys};
 
 use cli::Action;
@@ -52,17 +54,17 @@ fn start(argv: &[String]) -> i32 {
     let args = match cli::parse(argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("{e}\n\n{}", cli::HELP);
+            err_line(&format!("{e}\n\n{}", cli::HELP));
             return 2;
         }
     };
     match args.action {
         Action::Help => {
-            println!("{}", cli::HELP);
+            out_line(cli::HELP);
             return 0;
         }
         Action::Version => {
-            println!("RNEConverter {} ({})", buildinfo::VERSION, buildinfo::current());
+            out_line(&format!("RNEConverter {} ({})", buildinfo::VERSION, buildinfo::current()));
             return 0;
         }
         _ => {}
@@ -78,14 +80,19 @@ fn start(argv: &[String]) -> i32 {
     if let Some(i) = &args.import {
         return match import::run(i, &paths.runtime.join("scripts")) {
             Ok(text) => {
-                println!("{text}");
+                out_line(&text);
                 0
             }
             Err(e) => {
-                eprintln!("変換できません: {}", e.typed());
+                err_line(&format!("変換できません: {}", e.typed()));
                 1
             }
         };
+    }
+    if args.action == Action::Status {
+        let (line, rc) = control::status(&paths, args.text); // ランチャーが 1 秒ごとに聞くので、ログは残さない
+        out_line(&line);
+        return rc;
     }
     if args.action == Action::Window && window::other_window_is_open(&paths) {
         return 0; // 開いている窓を前に出した
@@ -95,7 +102,7 @@ fn start(argv: &[String]) -> i32 {
     }
     let migrated = paths.migrate_legacy();
     if let Err(e) = logsetup::setup(&paths, args.action != Action::Window) {
-        eprintln!("ログを始められません: {e}"); // 記録できなくても動かす
+        err_line(&format!("ログを始められません: {e}")); // 記録できなくても動かす
     }
     log::info!(target: LOG, "データの場所: {}（設定の変更・認証・ログ・記録）", paths.base.display());
     if !migrated.is_empty() {

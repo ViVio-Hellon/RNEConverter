@@ -10,6 +10,7 @@ RNEConverter.exe … RNE → SQLite 変換
   （引数なし）              窓を開く（ポートを使わない）
   --web                     ブラウザで画面を開く
   --no-browser              --web で、ブラウザを自動で開かない
+  --status [--text]         動いているかを 1 行で答える（0 = 使える / 2 = 準備中 / 1 = 動いていない）
   --stop                    起動中の画面（窓・ブラウザ版）を終了させる
   --run                     画面を出さずにすぐ実行する（コンソール）
   --ui                      すぐ実行し、進捗だけを小さな窓で表示する
@@ -29,6 +30,7 @@ RNEConverter.exe … RNE → SQLite 変換
 pub enum Action {
     Window,
     Web,
+    Status,
     Stop,
     Run,
     Ui,
@@ -40,6 +42,8 @@ pub enum Action {
 pub struct Args {
     pub action: Action,
     pub no_browser: bool,
+    /// --status を文で答える
+    pub text: bool,
     /// 待機画面を先に出す（Start.vbs が付ける）
     pub wait_screen: bool,
     pub only: Vec<String>,
@@ -61,7 +65,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 let v = inline.or_else(|| it.next().cloned()).ok_or_else(|| format!("{name} の値がありません"))?;
                 vals.push((name, v));
             }
-            "--web" | "--browser" | "--no-browser" | "--stop" | "--run" | "--ui" | "--gui" | "--check-config" | "--wait-screen" | "--to-sqlite"
+            "--web" | "--browser" | "--no-browser" | "--status" | "--text" | "--stop" | "--run" | "--ui" | "--gui" | "--check-config" | "--wait-screen" | "--to-sqlite"
             | "--empty-as-null" | "--version" | "--help" | "-h"
                 if inline.is_none() =>
             {
@@ -100,6 +104,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let action = [
         (has("--help") || has("-h"), Action::Help),
         (has("--version"), Action::Version),
+        (has("--status"), Action::Status),
         (has("--stop"), Action::Stop),
         (has("--gui"), Action::Window),
         (has("--web") || has("--browser") || has("--wait-screen"), Action::Web),
@@ -109,7 +114,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         (has("--no-browser"), Action::Web),
     ];
     let action = action.iter().find(|a| a.0).map_or(Action::Window, |a| a.1);
-    Ok(Args { action, no_browser: has("--no-browser"), wait_screen: has("--wait-screen"), only, mode, import })
+    Ok(Args { action, no_browser: has("--no-browser"), text: has("--text"), wait_screen: has("--wait-screen"), only, mode, import })
 }
 
 #[cfg(test)]
@@ -123,7 +128,7 @@ mod tests {
     #[test]
     fn 引数で動きが決まる() {
         for (s, a) in [
-            ("", Action::Window), ("--gui", Action::Window), ("--web", Action::Web), ("--no-browser", Action::Web), ("--stop", Action::Stop),
+            ("", Action::Window), ("--gui", Action::Window), ("--web", Action::Web), ("--no-browser", Action::Web), ("--stop", Action::Stop), ("--status --text", Action::Status),
             ("--run", Action::Run), ("--only A --only=B", Action::Run), ("--extract-mode tsv_dir", Action::Run), ("--ui --only A", Action::Ui),
             ("--check-config", Action::Check), ("--web --run", Action::Web), ("-h", Action::Help),
         ] {

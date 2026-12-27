@@ -324,7 +324,7 @@ fn call(url: &str, method: &str, path: &str, token: &str, body: &str, limit: Dur
     (read.is_ok() || body.len() >= size).then(|| (status, body.to_string()))
 }
 
-fn probe(url: &str, app_id: &str, limit: Duration) -> Option<Value> {
+pub fn probe(url: &str, app_id: &str, limit: Duration) -> Option<Value> {
     let (_, body) = call(url, "GET", "/api/health", "", "", limit)?;
     serde_json::from_str::<Value>(&body).ok().filter(|v| v["app_id"] == app_id)
 }
