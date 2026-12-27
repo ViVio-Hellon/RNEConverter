@@ -117,7 +117,11 @@ fn join_running(p: &AppPaths, o: &Opts, open: bool, replaced: bool) -> i32 {
         }
     }
     let Some(h) = health else {
-        crate::notify("RNE Converter は起動中ですが、画面に接続できません（変換中かもしれません）。少し待ってからもう一度起動するか、stop.bat で終了してから起動してください。");
+        let msg = "RNE Converter は起動中ですが、画面に接続できません（変換中かもしれません）。少し待ってからもう一度起動するか、stop.bat で終了してから起動してください。";
+        log::error!(target: LOG, "{msg}");
+        if o.open_browser.is_none() {
+            crate::notify(msg); // --no-browser は人が見ていない起動。窓を出すと、押されるまで終わらない
+        }
         return 3;
     };
     let url = read_lock(&p.runtime.join("server.json")).and_then(|v| v["url"].as_str().map(str::to_string)).unwrap_or(url);
