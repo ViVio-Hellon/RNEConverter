@@ -70,7 +70,9 @@ fn bench(name: &str) -> Bench {
     let list = json!([{"enabled": true, "rne": "A.RNE", "output": "A", "key_columns": ["引当番号"]}, {"enabled": true, "rne": "B.RNE", "output": "B"}]);
     std::fs::write(root.join("config/rne_list.json"), dumps(&list)).unwrap();
     let paths = AppPaths::new(&root, "RNEWebTest", Some(base.join("local"))).ensure().unwrap();
-    Bench { app: App::new(paths, Mode::Browser, 1800.0, "b".into()), base, root, share }
+    let app = App::new(paths, Mode::Browser, 1800.0, "b".into());
+    app.mark_ready();
+    Bench { app, base, root, share }
 }
 
 impl Bench {
@@ -105,13 +107,13 @@ fn 画面を全部閉じたら猶予のあとに終わる() {
     let a = bench("idle2").app;
     let t = 2_000_000.0;
     a.session.lock().unwrap().last_tick = Some(t);
-    a.seen("A", t);
+    a.seen("A", t, None);
     a.bye("A", t);
     assert_eq!(a.idle_check(t + 60.0), None); // 再読み込みの間は待つ
     assert_eq!(a.idle_check(t + 135.0), Some("closed"));
     // 猶予のうちに開き直したら終わらない
     a.bye("A", t + 135.0);
-    a.seen("B", t + 140.0);
+    a.seen("B", t + 140.0, None);
     assert_eq!(a.idle_check(t + 150.0), None);
     assert_eq!(a.idle_check(t + 235.0), None);
     assert_eq!(a.idle_check(t + 320.0), None);
@@ -135,7 +137,7 @@ fn ほかのサイトやトークンの無い要求を通さない() {
     assert_eq!((code, &h["app_id"], &h["ready"], &h["mode"]), (200, &json!("RNEWebTest"), &json!(true), &json!("browser")));
     let (code, r) = Tab::json(t.raw("GET", "/api/status", None, "", "127.0.0.1:0"));
     assert_eq!((code, &r["reload"]), (403, &json!(true)));
-    for p in ["/api/health", "/", "/boot.js", "/api/status", "/app.js"] {
+    for p in ["/api/health", "/", "/api/status", "/app.js"] {
         assert_eq!(t.raw("GET", p, None, &b.app.token, "evil.example:0").status, 403, "{p}");
     }
     for p in ["/api/run", "/api/bye", "/api/shutdown"] {
@@ -155,11 +157,135 @@ fn ほかのサイトやトークンの無い要求を通さない() {
 }
 
 #[test]
-fn 待機画面にはトークンを返さない() {
-    let b = bench("bootjs");
-    let body = String::from_utf8(b.tabs().0.raw("GET", "/boot.js", None, "", "127.0.0.1:0").body).unwrap();
-    assert!(body.contains("window.__rneBootProbe") && body.contains("http://127.0.0.1:0/"));
-    assert!(!body.contains(&b.app.token));
+fn 準備が終わるまでは待機画面だけを返す() {
+    let b = bench("wait");
+    let a = App::new(b.app.paths.clone(), Mode::Browser, 0.0, "b".into());
+    let t = Tab { app: a.clone(), id: "t" };
+    a.boot("設定を確認しています", 60);
+    let page = |t: &Tab| String::from_utf8(t.raw("GET", "/", None, "", "127.0.0.1:0").body).unwrap();
+    assert!(page(&t).contains("起動しています") && !page(&t).contains(&a.token));
+    let h = t.get("/api/health").1;
+    assert_eq!((&h["ready"], &h["stage"], &h["pct"]), (&json!(false), &json!("設定を確認しています"), &json!(60)));
+    assert_eq!((t.get("/api/status").0, t.post("/api/run", &json!({})).0), (503, 503));
+    assert_eq!(t.raw("GET", "/", None, "", "evil.example:0").status, 403);
+    a.mark_ready();
+    assert!(page(&t).contains(&a.token) && t.get("/api/health").1["ready"] == true);
+}
+
+// ---------- 止めてよいか（連携契約 v1 §5・§6） ----------
+#[test]
+fn 未保存の間は止めず_放っておいても終わらない() {
+    let b = bench("dirty");
+    let (a, t) = (&b.app, now());
+    let head = |dirty: &str| Request {
+        method: "POST".into(), path: "/api/client".into(), query: String::new(), body: b"{}".to_vec(),
+        headers: [("host", "127.0.0.1:0"), ("x-app-token", &a.token), ("x-tab-id", "t1"), ("x-dirty", dirty)].map(|(k, v)| (k.into(), v.into())).to_vec(),
+    };
+    assert_eq!(handle(a, &head("0")).status, 200);
+    assert_eq!(a.stop_blocker(t), None); // 画面を開いただけなら止めてよい
+    handle(a, &head("1"));
+    b.tabs().0.get("/api/status?since=0"); // 有無を言わない要求では変わらない
+    assert!(a.stop_blocker(t).unwrap().contains("保存していない"));
+    assert!(a.try_quit(false, "t").is_err() && !a.stopping.load(SeqCst));
+    assert_eq!(b.tabs().1.post("/api/shutdown", &json!({"if_idle": true})).0, 409);
+    // 12 時間たっても、全部閉じたことになっていなければ終わらない
+    let mut at = t;
+    while at < t + 13.0 * 3600.0 {
+        at += 60.0;
+        assert_eq!(a.idle_check(at), None);
+    }
+    // 保存したら止めてよい。そこから数え直して終わる
+    handle(a, &head("0"));
+    assert_eq!(a.stop_blocker(now()), None);
+    a.session.lock().unwrap().last_seen = at;
+    assert_eq!((1..=31).find_map(|k| a.idle_check(at + 60.0 * k as f64)), Some("idle"));
+}
+
+#[test]
+fn 未保存のまま画面を閉じたら捨てたとみなして終わる() {
+    let b = bench("dirtybye");
+    let t = 3_000_000.0;
+    b.app.session.lock().unwrap().last_tick = Some(t);
+    b.app.seen("A", t, Some(true));
+    b.app.seen("B", t, None);
+    b.app.bye("B", t);
+    assert_eq!(b.app.idle_check(t + 80.0), None);
+    b.app.bye("A", t + 80.0);
+    assert_eq!(b.app.idle_check(t + 150.0), None);
+    assert_eq!(b.app.idle_check(t + 210.0), Some("closed"));
+}
+
+#[test]
+fn 変換中は画面を閉じても終わらない() {
+    let b = bench("runbye");
+    let t = 5_000_000.0;
+    b.app.session.lock().unwrap().last_tick = Some(t);
+    b.app.seen("A", t, None);
+    b.app.bye("A", t);
+    b.app.state.try_start("x").unwrap();
+    for k in 1..20 {
+        assert_eq!(b.app.idle_check(t + 60.0 * k as f64), None);
+    }
+    assert!(b.app.stop_blocker(t).unwrap().contains("変換を実行中"));
+    assert!(!b.app.watch_once(t + 1200.0));
+    b.app.state.finish(0);
+    assert_eq!((21..30).find_map(|k| b.app.idle_check(t + 60.0 * k as f64)), Some("closed"));
+}
+
+#[test]
+fn 画面が答えなければ止めない() {
+    let b = bench("silent");
+    let t = now();
+    b.app.seen("A", t, Some(false));
+    assert_eq!(b.app.stop_blocker(t + SILENT_SEC - 1.0), None);
+    assert!(b.app.stop_blocker(t + SILENT_SEC + 1.0).unwrap().contains("分かりません"));
+    // ブラウザが眠らせた画面は、眠る前の知らせを信じる
+    let sleep = |dirty| b.tabs().0.raw("POST", "/api/bye", Some(&json!({"token": b.app.token, "tab": "A", "asleep": true, "dirty": dirty})), "", "127.0.0.1:0").status;
+    assert_eq!(sleep(false), 200);
+    assert_eq!(b.app.stop_blocker(now() + 9999.0), None);
+    sleep(true);
+    assert!(b.app.stop_blocker(now() + 9999.0).unwrap().contains("保存していない"));
+    // 窓: 画面がまだ 1 度もつながっていない・読み直して前の画面が無くなった
+    let d = App::new(b.app.paths.clone(), Mode::Desktop, 0.0, "b".into());
+    let w = Tab { app: d.clone(), id: "w" };
+    let get = |p: &str| w.raw("GET", p, None, &d.token, "app.localhost").status;
+    assert!(d.stop_blocker(now()).is_some());
+    assert_eq!((get("/"), d.is_ready()), (200, false));
+    assert_eq!((get("/api/status"), d.is_ready()), (200, true)); // つながって初めて「準備ができた」
+    assert_eq!(d.stop_blocker(now()), None);
+    get("/");
+    assert!(d.stop_blocker(now()).is_some());
+}
+
+/// 強制終了で変換を中断しても、作りかけが完成品の名前で残らない
+#[test]
+fn 強制終了で作りかけを完成品にしない() {
+    let b = bench("forcekill");
+    let (t, _) = b.tabs();
+    let names = || { let mut v: Vec<_> = std::fs::read_dir(&b.share).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); v.sort(); v };
+    t.post("/api/run", &json!({}));
+    t.wait_done();
+    let before: Vec<_> = names().iter().map(|n| (n.clone(), read(&b.share.join(n)))).collect();
+    assert_eq!(before.len(), 6);
+    for ms in [0, 20, 60, 150] {
+        t.post("/api/run", &json!({}));
+        std::thread::sleep(Duration::from_millis(ms));
+        b.app.stop_job(); // 終わる時に必ず通るところ
+        assert_eq!(names(), before.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), "一時ファイルや印が残っている");
+        for n in names() {
+            let p = b.share.join(&n);
+            if n.ends_with(".sqlite3") {
+                let c = rusqlite::Connection::open(&p).unwrap();
+                assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+            } else {
+                assert_eq!(read(&p).len(), before.iter().find(|x| x.0 == n).unwrap().1.len(), "{n}");
+            }
+        }
+        t.wait_done();
+    }
+    // 終わると決めたあとは、もう始められない
+    b.app.request_shutdown("t");
+    assert_eq!(t.post("/api/run", &json!({})).0, 409);
 }
 
 #[test]
@@ -499,7 +625,7 @@ fn できたデータを画面で確かめられる() {
 fn サーバー節の既定と変更() {
     let b = bench("srvcfg");
     let c = server_config(&b.app.paths);
-    assert_eq!((c.port, c.port_retry, c.idle_exit_minutes, c.open_browser), (8741, 5, 30, true));
+    assert_eq!((c.idle_exit_minutes, c.open_browser), (30, true));
 }
 
 #[test]
@@ -515,4 +641,20 @@ fn 配布先に届かなくてもこの_pc_の控えを見せる() {
     assert_eq!(code, 200, "{l}");
     assert!(items.iter().all(|i| i["exists"] == true && i["where"] != "配布先"), "{l}");
     assert_eq!(t.get("/api/data/rows?name=A").0, 200);
+}
+
+#[test]
+fn 作るファイルの選択を設定と同じ場所に残す() {
+    let b = bench("picks");
+    let t = b.tabs().0;
+    let rev = settings_api::revision(&b.app.paths);
+    assert_eq!(t.get("/api/picks").1, json!({"unpicked": null, "used_before": false}));
+    std::fs::write(b.app.paths.runtime.join("last_run.json"), "{}").unwrap();
+    assert_eq!(t.get("/api/picks").1["used_before"], true);
+    assert_eq!(t.post("/api/picks", &json!({"unpicked": ["A", "消えた名前"]})).0, 200);
+    assert_eq!(t.get("/api/picks").1["unpicked"], json!(["A", "消えた名前"]));
+    assert_eq!(settings_api::revision(&b.app.paths), rev, "ほかのタブに「設定が保存された」と出さない");
+    assert_eq!(t.post("/api/picks", &json!({"unpicked": "A"})).0, 400);
+    std::fs::write(config_store::picks_path(&b.app.paths), "壊れた").unwrap();
+    assert_eq!(t.get("/api/picks").1["unpicked"], json!([]));
 }

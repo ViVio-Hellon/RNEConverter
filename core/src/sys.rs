@@ -79,7 +79,17 @@ pub fn copy_with_time(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub use os::{alert, attach_console, file_released, disk_free, kill_pid, open_path, os_name, pid_alive, process_started, processes};
+/// 既定のアプリ（ブラウザ・エクスプローラー）で開く
+pub fn open_path(target: &str) -> bool {
+    #[cfg(debug_assertions)] // 試験で、ブラウザを何回開いたかを数えるため（配る exe には入らない）
+    if let Some(f) = std::env::var_os("RNE_TEST_OPEN_LOG") {
+        use std::io::Write;
+        return std::fs::OpenOptions::new().create(true).append(true).open(f).and_then(|mut f| writeln!(f, "{target}")).is_ok();
+    }
+    os::open_path(target)
+}
+
+pub use os::{alert, attach_console, can_ask, file_released, disk_free, kill_pid, os_name, pid_alive, process_started, processes};
 
 #[cfg(windows)]
 mod os {
@@ -220,6 +230,22 @@ mod os {
         }
     }
 
+    /// 利用者がキーを押して答えられるか: 入力も出力もコンソールで、その窓が見えている
+    pub fn can_ask() -> bool {
+        use windows_sys::Win32::System::Console::{GetConsoleMode, GetConsoleWindow, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible};
+        unsafe {
+            if [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE].iter().any(|n| GetConsoleMode(GetStdHandle(*n), &mut 0) == 0) {
+                return false;
+            }
+            let w = GetConsoleWindow();
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(w, name.as_mut_ptr(), 64).max(0) as usize;
+            // Windows Terminal の中では、見えない代わりの窓（PseudoConsoleWindow）が返る
+            !w.is_null() && (IsWindowVisible(w) != 0 || String::from_utf16_lossy(&name[..n]) == "PseudoConsoleWindow")
+        }
+    }
+
     pub fn alert(title: &str, text: &str) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
         unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_ICONERROR) };
@@ -296,6 +322,11 @@ mod os {
     }
 
     pub fn attach_console() {}
+
+    pub fn can_ask() -> bool {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
 
     pub fn alert(_title: &str, _text: &str) {}
 

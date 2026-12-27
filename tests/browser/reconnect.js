@@ -5,7 +5,7 @@
 const { chromium } = require("playwright");
 const path = require("path");
 
-const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8764);
+const { DIR, URL, env, launch: spawnTool } = require("./lib").setup(8764);
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -46,10 +46,10 @@ async function waitExit(p, ms = 10000) {
     await waitExit(server);
     await page.waitForFunction(() => /Start\.vbs/.test(document.body.innerText), null, { timeout: 40000 });
     const banner = await page.evaluate(() => document.body.innerText.match(/ツールが終了しています[^\n]*/)?.[0] || "");
-    check("ツールが終わったら、起動し直すよう案内する", /Start\.vbs をもう一度/.test(banner), banner.slice(0, 80));
+    check("ツールが終わったら、起動し直すよう案内する", /Start\.vbs をもう一度/.test(banner) && /新しい画面が開く/.test(banner), banner.slice(0, 80));
     await page.screenshot({ path: path.join(DIR, "shot_server_gone.png") });
 
-    // 2) 起動し直す → 画面が自動でつながる（新しいツールの画面に読み直す）
+    // 2) 起動し直す → 画面が自動でつながる（新しいツールの画面に読み直す）。番号が同じ時だけ（ふだんは新しい画面が開く）
     server = startServer();
     const h2 = await waitHealth();
     check("起動し直したツールは別の起動", h2.instance !== h1.instance);

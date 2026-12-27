@@ -48,6 +48,25 @@ fn write_json(path: &Path, data: &Value) -> Result<()> {
     std::fs::rename(&tmp, path).on(path)
 }
 
+/// 「作るファイル」で外した出力名（1.1.0 から。前はブラウザが覚えていた）。設定の版（revision）には数えない
+pub fn picks_path(p: &AppPaths) -> PathBuf {
+    p.config.join("picks.json")
+}
+
+/// 外した出力名。まだ 1 度も保存していなければ None。壊れていても画面は出す（外したものなし）
+pub fn load_picks(p: &AppPaths) -> Option<Vec<String>> {
+    let path = picks_path(p);
+    if !path.exists() {
+        return None;
+    }
+    let v = read_json(&path).ok().flatten().unwrap_or(Value::Null);
+    Some(v["unpicked"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
+}
+
+pub fn save_picks(p: &AppPaths, unpicked: &[String]) -> Result<()> {
+    write_json(&picks_path(p), &serde_json::json!({"unpicked": unpicked}))
+}
+
 pub fn deep_update(base: &mut Obj, updates: &Obj) {
     for (k, v) in updates {
         match (base.get_mut(k), v) {

@@ -9,7 +9,7 @@ rem   start.bat --help              all options
 setlocal
 cd /d "%~dp0"
 set ARGS=%*
-if "%~1"=="" set ARGS=--web
+if "%~1"=="" set ARGS=--browser
 start "" /b /wait "%~dp0RNEConverter.exe" %ARGS%
 echo.
 echo exit code: %ERRORLEVEL%

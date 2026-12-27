@@ -7,11 +7,11 @@ use std::thread::JoinHandle;
 
 use super::*;
 
-const SEC: Duration = Duration::from_secs(1);
+pub const SEC: Duration = Duration::from_secs(1);
 
-struct Bench {
-    dir: PathBuf,
-    paths: AppPaths,
+pub struct Bench {
+    pub dir: PathBuf,
+    pub paths: AppPaths,
 }
 
 impl Drop for Bench {
@@ -20,7 +20,7 @@ impl Drop for Bench {
     }
 }
 
-fn bench() -> Bench {
+pub fn bench() -> Bench {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("rne_browser_{}_{}", std::process::id(), N.fetch_add(1, SeqCst)));
     let root = dir.join("app");
@@ -35,31 +35,31 @@ fn bench() -> Bench {
     Bench { dir, paths }
 }
 
-struct Running {
-    app: Arc<App>,
+pub struct Running {
+    pub app: Arc<App>,
     th: Option<JoinHandle<i32>>,
 }
 
 impl Running {
-    fn url(&self) -> String {
+    pub fn url(&self) -> String {
         self.app.url()
     }
-    fn join(&mut self) -> i32 {
+    pub fn join(&mut self) -> i32 {
         let th = self.th.take().unwrap();
         assert!(wait_until(SEC * 20, SEC / 50, || th.is_finished()), "サーバーが終わらない");
         th.join().unwrap()
     }
-    fn stop(mut self) {
+    pub fn stop(mut self) {
         self.app.request_shutdown("test");
         assert_eq!(self.join(), 0);
     }
 }
 
-fn opts(build: &str) -> Opts {
+pub fn opts(build: &str) -> Opts {
     Opts { open_browser: Some(false), port: Some(0), build: Some(build.into()), ready: Some(Arc::default()) }
 }
 
-fn start(b: &Bench, build: &str) -> Running {
+pub fn start(b: &Bench, build: &str) -> Running {
     let o = opts(build);
     let slot = o.ready.clone().unwrap();
     let p = b.paths.clone();
@@ -73,9 +73,8 @@ fn health(url: &str) -> Value {
     probe(url, "RNEWebTest", SEC * 2).expect("応答しない")
 }
 
-fn boot_state(b: &Bench) -> Value {
-    let js = std::fs::read_to_string(b.paths.runtime.join("boot_state.js")).unwrap();
-    serde_json::from_str(&js[js.find('(').unwrap() + 1..js.rfind(')').unwrap()]).unwrap()
+fn stop_running(p: &AppPaths) -> i32 {
+    crate::control::stop(p, true, &Default::default()).1
 }
 
 #[test]
@@ -83,9 +82,7 @@ fn 立てて頼んで終わる() {
     let b = bench();
     let mut r = start(&b, "x");
     let url = r.url();
-    let s = boot_state(&b);
-    assert_eq!((&s["pct"], s["url"].as_str().unwrap(), &s["error"]), (&json!(100), url.as_str(), &json!("")));
-    assert_eq!(health(&url)["mode"], "browser");
+    assert_eq!((&health(&url)["mode"], &health(&url)["ready"]), (&json!("browser"), &json!(true)));
     assert_eq!(call(&url, "GET", "/api/status", "", "", SEC * 2).unwrap().0, 403);
     assert_eq!(call(&url, "GET", "/api/status?since=0", &r.app.token, "", SEC * 2).unwrap().0, 200);
     assert_eq!(call(&url, "POST", "/api/run", &r.app.token, &"x".repeat(MAX_BODY + 1), SEC * 5).unwrap().0, 400);
@@ -96,7 +93,7 @@ fn 立てて頼んで終わる() {
     let _open = TcpStream::connect(url.strip_prefix("http://").unwrap().trim_end_matches('/')).unwrap();
     assert_eq!(stop_running(&b.paths), 0);
     assert_eq!(r.join(), 0);
-    assert_eq!(r.app.reason(), "user");
+    assert_eq!(r.app.reason(), "stop.bat");
     for f in ["server.json", "web.lock", "instance.json"] {
         assert!(!b.paths.runtime.join(f).exists(), "{f}");
     }
@@ -107,10 +104,7 @@ fn 立てて頼んで終わる() {
 fn 二つ目の起動は動いている画面を使う() {
     let b = bench();
     let r = start(&b, "x");
-    std::fs::remove_file(b.paths.runtime.join("boot_state.js")).unwrap();
     assert_eq!(serve(&b.paths, opts("x")), 0);
-    let s = boot_state(&b);
-    assert_eq!((&s["pct"], s["url"].as_str().unwrap()), (&json!(100), r.url().as_str()));
     assert_eq!(health(&r.url())["instance"], r.app.instance.as_str()); // 元のサーバーは生きている
     r.stop();
 }
@@ -124,6 +118,16 @@ fn 古い版の画面は終わらせて入れ替える() {
     assert_eq!(serve(&b.paths, opts("new")), 0);
     assert_eq!(health(&old.url())["build"], "old");
     old.app.state.finish(0);
+    // 保存していない変更がある間も入れ替えない
+    let say = |dirty: &str| {
+        let q = Request { method: "GET".into(), path: "/api/status".into(), query: String::new(), body: vec![],
+            headers: [("host", old.url().trim_start_matches("http://").trim_end_matches('/')), ("x-app-token", &old.app.token), ("x-tab-id", "t"), ("x-dirty", dirty)].map(|(k, v)| (k.into(), v.into())).to_vec() };
+        assert_eq!(web::handle(&old.app, &q).status, 200);
+    };
+    say("1");
+    assert_eq!(serve(&b.paths, opts("new")), 0);
+    assert_eq!(health(&old.url())["build"], "old");
+    say("0");
     let new = start(&b, "new");
     assert_eq!(old.join(), 0);
     assert_eq!(health(&new.url())["build"], "new");
@@ -151,7 +155,7 @@ fn 放っておいたら終わる() {
 }
 
 /// 応答しない「前回の画面」の代わり: 眠るだけのプロセス
-fn hung(b: &Bench) -> Child {
+pub fn hung(b: &Bench) -> Child {
     let mut c = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
     c.args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"][..] });
     let c = c.stdout(Stdio::null()).spawn().unwrap();
@@ -196,36 +200,40 @@ fn 応答しない画面があっても起動し直せる() {
 }
 
 #[test]
+fn 変換中かもしれない応答しない画面は_起動し直しでも落とさない() {
+    let b = bench();
+    let mut c = hung(&b);
+    let lock = json!({"pid": c.id(), "started": sys::process_started(c.id())});
+    std::fs::write(b.paths.runtime.join("app.lock"), dumps(&lock)).unwrap();
+    assert_eq!(serve(&b.paths, opts("x")), 3);
+    assert!(c.try_wait().unwrap().is_none());
+    c.kill().unwrap();
+    c.wait().unwrap();
+}
+
+#[test]
 fn 窓が動いていればブラウザ版は起動しない() {
     let b = bench();
     let lock = InstanceLock::acquire(&b.paths.runtime, "desktop").unwrap().unwrap();
     assert_eq!(serve(&b.paths, opts("x")), 5);
-    assert!(boot_state(&b)["error"].as_str().unwrap().contains("デスクトップ版"));
-    // stop.bat は窓に頼む
-    let p = b.paths.clone();
-    let me = std::process::id();
-    let info = json!({"kind": "desktop", "pid": me, "started": 1.0}); // もういない窓
-    assert_eq!(stop_desktop(&p, &info, SEC), 0);
-    assert!(instance::take_stop_request(&p.runtime));
     drop(lock);
 }
 
 #[test]
-fn ポートが塞がっていたら次を使う() {
+fn 前の番号が使用中でも空いた番号で動く() {
     let b = bench();
-    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
-    let n = busy.local_addr().unwrap().port();
-    if n > 65000 {
-        return;
-    }
+    // 前の版の番号（8741〜8745）を塞ぐ。もうほかのアプリが使っていれば、それでよい
+    let _busy: Vec<_> = (8741..8746).map(|n| TcpListener::bind(("127.0.0.1", n))).collect();
     let mut o = opts("x");
-    o.port = Some(n);
+    o.port = None; // ふだんの起動
     let slot = o.ready.clone().unwrap();
     let p = b.paths.clone();
     let th = std::thread::spawn(move || serve(&p, o));
     assert!(wait_until(SEC * 10, SEC / 50, || slot.lock().unwrap().is_some()));
     let app = slot.lock().unwrap().take().unwrap();
-    assert!(app.url() != format!("http://127.0.0.1:{n}/"));
+    let port: u16 = app.url().trim_start_matches("http://127.0.0.1:").trim_end_matches('/').parse().unwrap();
+    assert!(port != 0 && !(8741..8746).contains(&port));
+    assert_eq!(health(&app.url())["ready"], true);
     app.request_shutdown("t");
     assert_eq!(th.join().unwrap(), 0);
 }

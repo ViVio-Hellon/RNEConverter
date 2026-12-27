@@ -4,7 +4,7 @@ const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
 
-const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8762);
+const { DIR, URL, env, launch: spawnTool } = require("./lib").setup(8762);
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -20,7 +20,7 @@ use rneconverter_core::progress::{ConsoleReporter, Reporter};
 use rneconverter_core::pyfmt::dumps;
 use rneconverter_core::web::state::{JobState, WebReporter};
 use rneconverter_core::web::{self, App, Mode};
-use rneconverter_core::{buildinfo, logsetup};
+use rneconverter_core::{buildinfo, control, logsetup};
 use tauri::http;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -145,7 +145,8 @@ fn webview_error() -> Option<String> {
     tauri::webview_version().err().map(|e| e.to_string())
 }
 
-fn cannot_open(reason: &str) -> i32 {
+fn cannot_open(paths: &AppPaths, reason: &str) -> i32 {
+    control::emit_error(&paths.app_id, "desktop", "internal", &format!("窓を開けませんでした: {reason}"));
     crate::notify(&format!(
         "RNE Converter の窓を開けませんでした。\n\n{reason}\n\n\
          Microsoft Edge WebView2 ランタイムが入っていない PC では、窓は使えません。\n\
@@ -157,13 +158,27 @@ fn cannot_open(reason: &str) -> i32 {
 /// 引数なしの起動。窓を閉じるまで戻らない
 pub fn run(paths: AppPaths) -> i32 {
     if let Some(e) = webview_error() {
-        return cannot_open(&e);
+        return cannot_open(&paths, &e);
     }
     let lock = match InstanceLock::acquire(&paths.runtime, "desktop") {
         Ok(l) => l,
-        Err(e) => return cannot_open(&format!("データの場所に書けません: {e}")),
+        Err(e) => {
+            let m = format!("データの場所に書けません: {e}");
+            control::emit_error(&paths.app_id, "desktop", "data_unavailable", &m);
+            crate::notify(&m);
+            return 1;
+        }
     };
     let blocked = lock.is_none();
+    if blocked && control::launcher() {
+        // ランチャー管理下では、理由の窓も出さない
+        let other = instance::holder(&paths.runtime);
+        if other.is_some_and(|i| i["kind"] == "browser") || paths.runtime.join("web.lock").exists() {
+            control::emit_error(&paths.app_id, "desktop", "already_running_other_mode", "ブラウザ版の RNE Converter が動いています。ブラウザ版を終了してから開いてください。");
+            return 5;
+        }
+        return crate::control::reused(&paths, "desktop");
+    }
     if blocked && instance::holder(&paths.runtime).is_some_and(|i| i["kind"] == "desktop") {
         return 0; // ほかの窓が動いている（前に出すのは other_window_is_open と single-instance の仕事）
     }
@@ -171,6 +186,7 @@ pub fn run(paths: AppPaths) -> i32 {
     if !blocked {
         instance::take_stop_request(&paths.runtime);
     }
+    let for_error = paths.clone();
     let app = App::new(paths, Mode::Desktop, 0.0, buildinfo::current());
     let (for_page, for_close, for_setup, for_exit) = (app.clone(), app.clone(), app.clone(), app.clone());
 
@@ -213,7 +229,7 @@ pub fn run(paths: AppPaths) -> i32 {
             if !blocked {
                 let h = t.handle().clone();
                 for_setup.on_stop(move || h.exit(0));
-                watch_stop(for_setup.clone());
+                for_setup.watch_control();
                 log::info!(target: LOG, "デスクトップ版の画面を開始しました（ポートは使いません。pid={}）", std::process::id());
             }
             let made = WebviewWindowBuilder::new(t, "main", WebviewUrl::External(app_url("/")))
@@ -225,7 +241,7 @@ pub fn run(paths: AppPaths) -> i32 {
                 .on_navigation(is_app_url)
                 .build();
             if let Err(e) = made {
-                let rc = cannot_open(&e.to_string());
+                let rc = cannot_open(&for_setup.paths, &e.to_string());
                 logsetup::flush();
                 std::process::exit(rc);
             }
@@ -234,7 +250,7 @@ pub fn run(paths: AppPaths) -> i32 {
         .build(tauri::generate_context!());
     let built = match built {
         Ok(b) => b,
-        Err(e) => return cannot_open(&e.to_string()),
+        Err(e) => return cannot_open(&for_error, &e.to_string()),
     };
     let rc = built.run_return(move |_, event| {
         if let RunEvent::Exit = event {
@@ -247,17 +263,6 @@ pub fn run(paths: AppPaths) -> i32 {
     }
     drop(lock);
     rc
-}
-
-/// stop.bat からの「終了して」を待つ
-fn watch_stop(app: Arc<App>) {
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(1));
-        if instance::take_stop_request(&app.paths.runtime) {
-            log::info!(target: LOG, "stop.bat から終了を頼まれました");
-            return app.request_shutdown("stop.bat");
-        }
-    });
 }
 
 type Work = Box<dyn FnOnce(Arc<dyn Reporter>) -> i32 + Send>;

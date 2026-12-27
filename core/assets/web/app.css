@@ -32,6 +32,9 @@ button,input,select{font:inherit;color:inherit}
 .conn-run{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent)}
 
 .banner{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:12px 20px 0;padding:10px 14px;border-radius:var(--radius);background:var(--warn-soft);border:1px solid var(--warn);color:var(--ink)}
+.pick-notice{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:12px 0;padding:10px 14px;border-radius:var(--radius);background:var(--warn-soft);border:1px solid var(--warn)}
+.pick-notice[hidden]{display:none}
+.pick-notice span{flex:1 1 320px}
 .banner.err{background:var(--err-soft);border-color:var(--err)}
 .banner-actions{display:flex;gap:8px}
 

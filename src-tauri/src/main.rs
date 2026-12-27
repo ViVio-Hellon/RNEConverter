@@ -1,7 +1,8 @@
 //! RNEConverter.exe の入口。
 //!
 //! - 引数なし … 窓（`window.rs`。ポートを使わない）
-//! - `--web`  … ブラウザ版（`browser.rs`。127.0.0.1 だけで待ち受ける。WebView2 の無い PC の予備）
+//! - `--browser`（`--web`）… ブラウザ版（`browser.rs`。127.0.0.1 だけで待ち受ける。WebView2 の無い PC の予備）
+//! - `--status` / `--stop` … 動いている版に聞く・頼む（`control.rs`。連携契約 v1）
 //! - `--run` など … コンソール
 //!
 //! 処理はすべて `rneconverter-core` にあり、どの入口からも同じものを呼ぶ。
@@ -16,7 +17,9 @@ mod pages;
 mod window;
 
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rneconverter_core::config::{self, Settings};
 use rneconverter_core::error::Kind;
@@ -26,7 +29,8 @@ use rneconverter_core::logsetup;
 use rneconverter_core::paths::{app_root, read_app_id, AppPaths};
 use rneconverter_core::progress::{ConsoleReporter, Reporter};
 use rneconverter_core::runlog::RunRecorder;
-use rneconverter_core::control::{err_line, out_line};
+use rneconverter_core::control::{self as launch, err_line, out_line};
+use rneconverter_core::extract::procs;
 use rneconverter_core::{buildinfo, import, sys};
 
 use cli::Action;
@@ -37,7 +41,8 @@ const LOG: &str = "rneconverter";
 /// コンソールの無い起動（Start.vbs・ダブルクリック）でも気づけるように、メッセージボックスも出す
 pub fn notify(message: &str) {
     log::error!(target: LOG, "{message}");
-    if !std::io::stdout().is_terminal() {
+    // ランチャー管理下では窓を出さない（通知の error で伝える）
+    if !launch::launcher() && !std::io::stdout().is_terminal() {
         sys::alert(TITLE, message);
     }
 }
@@ -54,6 +59,11 @@ fn start(argv: &[String]) -> i32 {
     let args = match cli::parse(argv) {
         Ok(a) => a,
         Err(e) => {
+            if argv.iter().any(|a| a.starts_with("--launcher-protocol")) {
+                launch::set_launcher(true);
+                let mode = if argv.iter().any(|a| a == "--browser" || a == "--web") { "browser" } else { "desktop" };
+                launch::emit_error(&read_app_id(&app_root()), mode, "config_error", &e);
+            }
             err_line(&format!("{e}\n\n{}", cli::HELP));
             return 2;
         }
@@ -70,9 +80,12 @@ fn start(argv: &[String]) -> i32 {
         _ => {}
     }
     let root = app_root();
+    launch::set_launcher(args.launcher);
+    let mode = if args.action == Action::Web { "browser" } else { "desktop" };
     let paths = match AppPaths::new(&root, &read_app_id(&root), None).ensure() {
         Ok(p) => p,
         Err(e) => {
+            launch::emit_error(&read_app_id(&root), mode, "data_unavailable", &format!("データの場所を作れません: {e}"));
             notify(&format!("データの場所を作れません: {e}\n（環境変数 RNE_CONVERTER_HOME か、利用者のフォルダを確かめてください）"));
             return 1;
         }
@@ -94,14 +107,11 @@ fn start(argv: &[String]) -> i32 {
         out_line(&line);
         return rc;
     }
-    if args.action == Action::Window && window::other_window_is_open(&paths) {
+    if args.action == Action::Window && !args.launcher && window::other_window_is_open(&paths) {
         return 0; // 開いている窓を前に出した
     }
-    if args.wait_screen {
-        browser::show_wait_screen(&paths);
-    }
     let migrated = paths.migrate_legacy();
-    if let Err(e) = logsetup::setup(&paths, args.action != Action::Window) {
+    if let Err(e) = logsetup::setup(&paths, !matches!(args.action, Action::Window | Action::Stop)) {
         err_line(&format!("ログを始められません: {e}")); // 記録できなくても動かす
     }
     log::info!(target: LOG, "データの場所: {}（設定の変更・認証・ログ・記録）", paths.base.display());
@@ -110,8 +120,14 @@ fn start(argv: &[String]) -> i32 {
     }
     match args.action {
         Action::Window => window::run(paths),
-        Action::Web => browser::serve(&paths, browser::Opts { open_browser: (args.no_browser || args.wait_screen).then_some(false), ..Default::default() }),
-        Action::Stop => browser::stop_running(&paths),
+        Action::Web => browser::serve(&paths, browser::Opts { open_browser: args.no_browser.then_some(false), port: args.port, ..Default::default() }),
+        Action::Stop if args.ask => control::stop_asking(&paths, args.force),
+        Action::Stop => {
+            let (line, rc) = control::stop(&paths, args.force, &control::Limits::default());
+            log::info!(target: LOG, "--stop: {rc} {line}");
+            out_line(&line);
+            rc
+        }
         a => batch(&paths, a, args.only, args.mode),
     }
 }
@@ -140,9 +156,20 @@ fn batch(paths: &AppPaths, action: Action, only: Vec<String>, mode: Option<Strin
             return 1;
         }
     };
+    // --stop --force からの中断の頼みを見張る
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (runtime, stop) = (paths.runtime.clone(), cancel.clone());
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(300));
+        if launch::take_run_stop(&runtime) {
+            log::warn!(target: LOG, "強制終了を頼まれたため、実行を中断します");
+            stop.store(true, SeqCst);
+            procs::kill_children();
+        }
+    });
     let go = {
         let (s, paths) = (s.clone(), paths.clone());
-        move |trigger: &str, rep: Arc<dyn Reporter>| run_job(&s, &paths, trigger, rep, only, mode)
+        move |trigger: &str, rep: Arc<dyn Reporter>| run_job(&s, &paths, trigger, rep, only, mode, cancel)
     };
     if action == Action::Ui {
         let hint = format!("ログ: {}", job::log_target(&s, paths).display());
@@ -151,7 +178,7 @@ fn batch(paths: &AppPaths, action: Action, only: Vec<String>, mode: Option<Strin
     go("cli", Arc::new(ConsoleReporter::default()))
 }
 
-fn run_job(s: &Settings, paths: &AppPaths, trigger: &str, reporter: Arc<dyn Reporter>, only: Vec<String>, mode: Option<String>) -> i32 {
+fn run_job(s: &Settings, paths: &AppPaths, trigger: &str, reporter: Arc<dyn Reporter>, only: Vec<String>, mode: Option<String>, cancel: Arc<AtomicBool>) -> i32 {
     let rec = RunRecorder::start(trigger, "", s, &paths.work);
-    job::run(&Job { settings: s, paths, reporter, only, mode, cancel: Default::default() }, rec)
+    job::run(&Job { settings: s, paths, reporter, only, mode, cancel }, rec)
 }

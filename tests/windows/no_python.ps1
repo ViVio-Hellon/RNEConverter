@@ -10,12 +10,12 @@ Check "No VC++ runtime is needed (vcruntime140.dll is absent)" (-not (Test-Path 
 
 $app = "C:\app"; $work = "C:\work"; $share = "$work\share"
 mkdir $app, "$app\rne", $share, "$work\home\config" | Out-Null
-copy C:\repo\out\RNEConverter.exe, C:\repo\start.bat, C:\repo\stop.bat, C:\repo\Start.vbs $app
+copy C:\repo\out\RNEConverter.exe, C:\repo\start.bat, C:\repo\stop.bat, C:\repo\launcher_check.bat, C:\repo\launcher_stop.bat, C:\repo\Start.vbs $app
 copy C:\repo\config $app -Recurse
 copy C:\repo\core\tests\fixtures\SAMPLE.tsv "$app\rne\A.tsv"
 Set-Content "$app\rne\A.RNE" "x"
 $utf8 = New-Object Text.UTF8Encoding($false)
-[IO.File]::WriteAllText("$work\home\config\settings.json", '{"extract": {"mode": "tsv_dir"}, "output": {"save_dir": "C:\\work\\share", "also_write_csv": true, "also_write_parquet": true}, "server": {"port": 8791, "open_browser": false}}', $utf8)
+[IO.File]::WriteAllText("$work\home\config\settings.json", '{"extract": {"mode": "tsv_dir"}, "output": {"save_dir": "C:\\work\\share", "also_write_csv": true, "also_write_parquet": true}, "server": {"open_browser": false}}', $utf8)
 [IO.File]::WriteAllText("$work\home\config\rne_list.json", '[{"enabled": true, "rne": "A.RNE", "output": "A"}]', $utf8)
 $env:RNE_CONVERTER_HOME = "$work\home"
 $exe = "$app\RNEConverter.exe"
@@ -30,9 +30,9 @@ foreach ($f in "A.sqlite3", "A.csv", "A.parquet") { Check "$f was made" (Test-Pa
 $rc = Run "--to-sqlite --tsv $app\rne\A.tsv --out $work\m.sqlite3"
 Check "--to-sqlite" (($rc -eq 0) -and (Test-Path "$work\m.sqlite3")) "rc=$rc"
 
-$p = Start-Process $exe "--web --no-browser" -PassThru
+$p = Start-Process $exe "--web --no-browser --port 8791" -PassThru
 $h = $null
-foreach ($i in 1..60) { try { $h = Invoke-RestMethod "http://127.0.0.1:8791/api/health" -TimeoutSec 3; break } catch { Start-Sleep -Milliseconds 500 } }
+foreach ($i in 1..60) { try { $h = Invoke-RestMethod "http://127.0.0.1:8791/api/health" -TimeoutSec 3; if ($h.ready) { break } } catch { Start-Sleep -Milliseconds 500 } }
 Check "Browser version answers" (($h -ne $null) -and $h.ready -and ($h.mode -eq "browser")) "exited=$($p.HasExited)"
 $page = (Invoke-WebRequest "http://127.0.0.1:8791/" -UseBasicParsing).Content
 Check "The page and its script are inside the exe" (($page -match 'app-token') -and ((Invoke-WebRequest "http://127.0.0.1:8791/app.js" -UseBasicParsing).Content.Length -gt 10000))

@@ -23,13 +23,12 @@ exports.setup = function (port) {
   const cfg = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   cfg.extract.mode = "tsv_dir";
   Object.assign(cfg.output, { save_dir: path.join(DIR, "share"), replace_wait_sec: 0 });
-  cfg.server = { ...cfg.server, port, open_browser: false };
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2));
-  const env = { ...process.env, RNE_CONVERTER_ROOT: app, RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), RNE_TEST_SLOW_MS: "2000" };
+  const env = { ...process.env, RNE_CONVERTER_ROOT: app, RNE_CONVERTER_HOME: path.join(DIR, "local", "RNEConverter"), RNE_TEST_SLOW_MS: "2000", RNE_TEST_OPEN_LOG: path.join(DIR, "opened.txt") };
   const launch = (opt = {}) => {
-    const p = spawn(EXE, ["--no-browser"], { env, cwd: app, ...opt });
+    const p = spawn(EXE, opt.args || ["--browser", "--no-browser", "--port", String(port)], { env, cwd: app, ...opt });
     if (p.stdout) { p.stdout.on("data", () => {}); p.stderr.on("data", () => {}); }
     return p;
   };
-  return { DIR, URL: `http://127.0.0.1:${port}/`, env, launch, LOADING: path.join(ROOT, "core", "assets", "web", "loading.html") };
+  return { DIR, EXE, URL: `http://127.0.0.1:${port}/`, env, launch };
 };

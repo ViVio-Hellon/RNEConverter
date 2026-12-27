@@ -4,7 +4,7 @@ const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
 
-const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8761);
+const { DIR, URL, env, launch: spawnTool } = require("./lib").setup(8761);
 const results = [];
 let server = null;
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };

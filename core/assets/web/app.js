@@ -31,7 +31,7 @@
 
   // ---------------- 通信 ----------------
   async function api(path, opts = {}) {
-    const init = { method: opts.method || "GET", headers: { "X-App-Token": TOKEN, "X-Tab-Id": TAB_ID }, cache: "no-store" };
+    const init = { method: opts.method || "GET", headers: { "X-App-Token": TOKEN, "X-Tab-Id": TAB_ID, "X-Dirty": isDirty() ? "1" : "0" }, cache: "no-store" };
     if (opts.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(opts.body);
@@ -204,8 +204,11 @@
   const formJson = () => JSON.stringify(collectForm());
   const isDirty = () => st.form !== null && formJson() !== st.loadedJson;
 
+  let toldDirty = false;
   function markDirty() {
     const d = isDirty();
+    // 保存していない変更の有無をツールに知らせる（stop.bat やランチャーが、黙って閉じないように）
+    if (d !== toldDirty) { toldDirty = d; api("/api/client", { method: "POST", body: {} }).catch(() => { /* 次の問い合わせで伝わる */ }); }
     $("dirty-dot").hidden = !d;
     const s = $("save-state"); s.textContent = d ? "保存していない変更があります" : "変更はありません"; s.classList.toggle("dirty", d);
   }
@@ -305,8 +308,25 @@
   // 作るファイルの選択。覚えるのは「外した名前」だけ（あとで足した RNE は、はじめから選ばれた状態になる）
   const PICK_KEY = "rne-unpicked";
   let unpicked = new Set();
-  try { const v = JSON.parse(localStorage.getItem(PICK_KEY) || "[]"); if (Array.isArray(v)) unpicked = new Set(v); } catch (_) { /* 覚えられなくても使える */ }
-  function savePick() { try { localStorage.setItem(PICK_KEY, JSON.stringify([...unpicked])); } catch (_) { /* 同上 */ } }
+  // 保存先はツール側（設定と同じフォルダ）。ブラウザ版はポートが毎回変わり、ブラウザの記憶は残らないため。
+  // ブラウザの記憶にも書くのは、前の版の exe に戻したときのため（読むのは移し替えの 1 回だけ）
+  function savePick() {
+    $("pick-notice").hidden = true;
+    const names = [...unpicked];
+    try { localStorage.setItem(PICK_KEY, JSON.stringify(names)); } catch (_) { /* なくてもよい */ }
+    return api("/api/picks", { method: "POST", body: { unpicked: names } })
+      .then((r) => { if (!r.ok) toast(r.data.error || "選択を保存できませんでした"); }, () => toast("選択を保存できませんでした"));
+  }
+  async function loadPicks() {
+    const r = await api("/api/picks");
+    if (!r.ok) return;
+    if (r.data.unpicked) { unpicked = new Set(r.data.unpicked); return; }
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(PICK_KEY)); } catch (_) { /* 読めなければ無いのと同じ */ }
+    if (Array.isArray(old)) { unpicked = new Set(old); await savePick(); }   // 前の版の記憶を移す（1 回だけ）
+    else $("pick-notice").hidden = DESKTOP || !r.data.used_before;
+  }
+  $("btn-pick-ok").addEventListener("click", savePick);
   function targets() { return ((st.form && st.form.rne_list) || []).filter((r) => r.enabled !== false && r.output); }   // 保存済みの設定で有効なもの
   function picked() { return targets().map((r) => r.output).filter((n) => !unpicked.has(n)); }
 
@@ -764,7 +784,8 @@
             [["今すぐ再接続", () => poll(true)]]);
         } else {
           showBanner("ツールが終了しています（PC の再起動・長いスリープ・画面を閉じた後など）。Start.vbs をもう一度ダブルクリックして起動してください。"
-            + "起動すれば、この画面は自動でつながります（新しく開いた画面を使っても構いません）。", "err",
+            + "新しい画面が開くので、この画面は閉じてください"
+            + (isDirty() ? "（保存していない変更は移りません。内容を控えてください）。" : "。"), "err",
             [["今すぐ再接続", () => poll(true)]]);
         }
       } else {
@@ -787,6 +808,13 @@
     try {
       navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: TAB_ID })], { type: "application/json" }));
     } catch (_) { /* 知らせられなくても、ツールは長く待ってから終わる */ }
+  });
+
+  // ブラウザがこの画面を眠らせる（長く裏にあるタブ）。眠っている間は知らせられないので、いまの状態を伝えておく
+  document.addEventListener("freeze", () => {
+    try {
+      navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: TAB_ID, asleep: true, dirty: isDirty() })], { type: "application/json" }));
+    } catch (_) { /* 伝わらなければ、ツールは「分からない」として扱う */ }
   });
 
   // ---------------- フォルダ / ファイル選択 ----------------
@@ -869,6 +897,7 @@
   $("ver").textContent = "v" + meta("app-version");
   let first = "run"; try { first = localStorage.getItem("rne-tab") || "run"; } catch (_) { /* なし */ }
   (async () => {
+    await loadPicks();
     await loadSettings(true);
     selectTab(first);
     if (st.form && (!st.form.credentials.id || !st.form.credentials.has_password) && st.form.extract.mode === "symnavi") {

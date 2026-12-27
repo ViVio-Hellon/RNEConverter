@@ -7,6 +7,7 @@
 //!
 //! 誰が握っているかは、隣の instance.json（kind・pid・起動時刻）に書く。ロックしたファイル自体は、
 //! Windows では握っている間ほかから読めないため、中身は書かない。
+//! 1.1.0 からは、いまの状態（state・url・why）もここに書く（`--status` が読む）。前の版は余分な項目を読み飛ばす。
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::error::{OnPath, Result};
+use crate::control::write_file;
 use crate::locking::{pid_of, read_lock, same_process};
-use crate::pyfmt::{dumps, iso_now, now};
+use crate::pyfmt::{iso_now, now};
 use crate::sys::process_started;
 use crate::winapi;
 
@@ -37,7 +39,9 @@ impl InstanceLock {
         if file.try_lock().is_err() {
             return Ok(None);
         }
-        write_info(runtime, kind);
+        if !write_info(runtime, kind, "starting", "", "") {
+            log::warn!(target: "app.instance", "動いている版の印を書けません");
+        }
         Ok(Some(InstanceLock { file, runtime: runtime.into() }))
     }
 }
@@ -51,16 +55,31 @@ impl Drop for InstanceLock {
     }
 }
 
-fn write_info(runtime: &Path, kind: &str) {
+/// いまの状態を書く（握っている本人だけが呼ぶ）。ちょうど読まれていて置き換えられなければ false（次の見回りで書き直す）
+pub fn write_info(runtime: &Path, kind: &str, state: &str, url: &str, why: &str) -> bool {
     let pid = std::process::id();
-    let info = json!({"kind": kind, "pid": pid, "started": process_started(pid), "time": iso_now()});
-    if let Err(e) = std::fs::write(runtime.join(INFO_NAME), dumps(&info)) {
-        log::warn!(target: "app.instance", "動いている版の印を書けません: {e}");
-    }
+    let info = json!({"kind": kind, "pid": pid, "started": process_started(pid), "time": iso_now(), "state": state, "url": url, "why": why});
+    write_file(&runtime.join(INFO_NAME), &info).is_ok()
+}
+
+/// 印がこのプロセスのものか
+pub fn is_mine(runtime: &Path) -> bool {
+    read_info(runtime).is_some_and(|i| pid_of(&i) == std::process::id())
 }
 
 fn read_info(runtime: &Path) -> Option<Value> {
-    read_lock(&runtime.join(INFO_NAME)).filter(Value::is_object)
+    let p = runtime.join(INFO_NAME);
+    // 書き手がちょうど置き換えている間は読めないことがある。あるのに読めなければ、少し待って読み直す
+    for _ in 0..10 {
+        if let Some(v) = read_lock(&p).filter(Value::is_object) {
+            return Some(v);
+        }
+        if !p.exists() {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    None
 }
 
 /// いま動いている版（{"kind": "browser" | "desktop", "pid": …}）。動いていなければ None。
@@ -82,18 +101,25 @@ pub fn bring_to_front(pid: u32) -> bool {
     !found.is_empty()
 }
 
-pub fn request_stop(runtime: &Path, pid: u32) -> Result<()> {
+pub fn request_stop(runtime: &Path, pid: u32, id: &str, force: bool) -> Result<()> {
     let p = runtime.join(STOP_REQUEST);
-    std::fs::write(&p, dumps(&json!({"pid": pid, "time": now()}))).on(&p)
+    write_file(&p, &json!({"pid": pid, "time": now(), "id": id, "force": force})).on(&p)
 }
 
-/// 自分あての「終了して」があれば受け取って true
-pub fn take_stop_request(runtime: &Path) -> bool {
+pub struct StopRequest {
+    /// 答えを書く時の番号。空なら前の版の stop.bat から（答えを待たず、中断して終わらせるつもりで頼んでいる）
+    pub id: String,
+    pub force: bool,
+}
+
+/// 自分あての「終了して」があれば受け取る
+pub fn take_stop_request(runtime: &Path) -> Option<StopRequest> {
     let p = runtime.join(STOP_REQUEST);
-    let Some(req) = read_lock(&p) else { return false };
+    let req = read_lock(&p)?;
     let _ = std::fs::remove_file(&p);
     let want = pid_of(&req);
-    want == 0 || want == std::process::id()
+    let id = req["id"].as_str().unwrap_or("").to_string();
+    (want == 0 || want == std::process::id()).then(|| StopRequest { force: id.is_empty() || req["force"] == true, id })
 }
 
 #[cfg(test)]
@@ -110,11 +136,17 @@ mod tests {
         assert!(holder(&d).is_none());
         let b = InstanceLock::acquire(&d, "desktop").unwrap().unwrap();
         assert_eq!(describe(&holder(&d).unwrap()), "デスクトップ版");
-        assert!(!take_stop_request(&d));
-        request_stop(&d, std::process::id() + 1).unwrap();
-        assert!(!take_stop_request(&d), "ほかの窓あて");
-        request_stop(&d, std::process::id()).unwrap();
-        assert!(take_stop_request(&d) && !take_stop_request(&d));
+        assert!(is_mine(&d) && write_info(&d, "desktop", "busy", "", "変換中"));
+        assert_eq!(holder(&d).unwrap()["state"], "busy");
+        assert!(take_stop_request(&d).is_none());
+        request_stop(&d, std::process::id() + 1, "a", false).unwrap();
+        assert!(take_stop_request(&d).is_none(), "ほかの窓あて");
+        request_stop(&d, std::process::id(), "a", false).unwrap();
+        let r = take_stop_request(&d).unwrap();
+        assert!(r.id == "a" && !r.force && take_stop_request(&d).is_none());
+        // 前の版（1.0.0）の stop.bat からの頼み
+        std::fs::write(d.join(STOP_REQUEST), json!({"pid": std::process::id(), "time": 1.0}).to_string()).unwrap();
+        assert!(take_stop_request(&d).unwrap().force);
         drop(b);
         std::fs::remove_dir_all(d).unwrap();
     }

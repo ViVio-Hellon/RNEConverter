@@ -1,7 +1,6 @@
 //! RNEConverter の処理のすべて。窓（Tauri）にもブラウザ版（Axum）にも依存しない。
 
 pub mod backup;
-pub mod bootstate;
 pub mod buildinfo;
 pub mod config;
 pub mod config_store;

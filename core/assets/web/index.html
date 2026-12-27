@@ -53,11 +53,15 @@
     <div class="bar" role="progressbar" aria-label="全体の進捗" aria-valuemin="0" aria-valuemax="100" id="overall-bar"><div class="bar-fill" id="overall-fill"></div></div>
     <div class="bar-label"><span id="current-text">　</span><span id="current-pct"></span></div>
     <div class="bar bar-thin" role="progressbar" aria-label="現在の処理" aria-valuemin="0" aria-valuemax="100" id="current-bar"><div class="bar-fill" id="current-fill"></div></div>
+    <div class="pick-notice" id="pick-notice" role="status" hidden>
+      <span>前の版で選んだ「作るファイル」を引き継げなかったため、いまは全部にチェックが付いています。作らないファイルのチェックを外してください。この案内は一度だけです。</span>
+      <button type="button" class="btn btn-small" id="btn-pick-ok">このままでよい</button>
+    </div>
     <table class="items">
       <thead><tr><th class="c-pick"><input type="checkbox" id="pick-all" aria-label="すべて選ぶ" title="すべて選ぶ / すべて外す"></th><th>出力名</th><th>状態</th><th>内容</th></tr></thead>
       <tbody id="items"><tr><td colspan="4" class="muted">読み込み中…</td></tr></tbody>
     </table>
-    <p class="hint">チェックを付けたファイルだけを作ります。外したファイルは前回のまま残ります。選んだ内容はこの PC の画面が覚えます。</p>
+    <p class="hint">チェックを付けたファイルだけを作ります。外したファイルは前回のまま残ります。選んだ内容はこの PC に保存します。</p>
     <p class="result" id="result" hidden></p>
     <div class="result-actions" id="result-actions" hidden>
       <span class="hint" id="result-runid"></span>

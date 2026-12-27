@@ -6,7 +6,7 @@
 # 確かめること（どれも Windows の上で）:
 #   test       Rust の試験（移行前の出力との突き合わせを含む）
 #   build      配る exe を作る
-#   window     exe を本当に起動: 窓・進捗の小窓・Start.vbs・start.bat・stop.bat・ポートを使わないこと・多重起動の禁止
+#   window     exe を本当に起動: 窓・進捗の小窓・Start.vbs・start.bat・stop.bat（訊く所まで）・ポートを使わないこと・多重起動の禁止
 #   contract   標準出力の受け取りと、連携契約 v1 の確認（contract/）
 #   symnavi    偽の SymNavi（DDE）と偽の SymNaviA.dll（32bit）を相手に、取り出しの全方式を通しで動かす
 #   browser    ブラウザ版の画面の試験（Playwright）
@@ -98,11 +98,13 @@ jobs:
         with:
           name: RNEConverter-windows
           path: out
-      - name: 標準出力をパイプで受け取れるか
+      - name: 配る時と同じ形にする
         shell: powershell
-        run: |
-          foreach ($f in 'launcher_check.bat', 'launcher_stop.bat') { if (Test-Path $f) { copy $f out } }
-          powershell -NoProfile -ExecutionPolicy Bypass -File contract/stdout_probe.ps1 -Dir out
+        run: copy launcher_check.bat, launcher_stop.bat, config out -Recurse
+      - name: 標準出力をパイプで受け取れるか
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File contract/stdout_probe.ps1 -Dir out
+      - name: 連携契約 v1 の確認（両モード・確かめていない項目も不合格にする）
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe out/RNEConverter.exe -AppId RNEConverter -Strict
 
   symnavi:
     needs: [build, fakes]

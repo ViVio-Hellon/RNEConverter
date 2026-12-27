@@ -3,10 +3,10 @@
 const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
-const { DIR, URL, env, launch: spawnTool, LOADING } = require("./lib").setup(8763);
+const { DIR, URL, env, launch: spawnTool } = require("./lib").setup(8763);
 const results = [];
 const check = (name, ok, detail = "") => { results.push(!!ok); console.log((ok ? "OK  " : "NG  ") + name + (detail ? "  " + detail : "")); };
-const share = () => fs.readdirSync(path.join(DIR, "share")).sort().join(",");
+const share = () => fs.readdirSync(path.join(DIR, "share")).filter((n) => !n.startsWith(".rneconverter_write_test")).sort().join(",");
 
 (async () => {
   const server = spawnTool();

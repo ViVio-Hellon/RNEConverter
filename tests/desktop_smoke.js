@@ -7,7 +7,8 @@
  *   3. 窓が動いている間、ブラウザ版は起動しない（逆も）
  *   4. --stop（stop.bat）で終わり、何も残さない
  *   5. --run / --ui（進捗の小窓）で実際に変換し、終了コードを返す
- *   6. Windows では Start.vbs・start.bat・stop.bat を通しても同じ */
+ *   6. Windows では Start.vbs・start.bat・stop.bat を通しても同じ
+ *   7. 処理中は止めない。stop.bat はコンソールで訊いて Y の時だけ強制終了し、launcher_stop.bat は訊かない */
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -27,14 +28,14 @@ const APP = path.join(TMP, "RNEConverter の配布"), HOME = path.join(TMP, "hom
 for (const d of [APP, HOME, SHARE, path.join(APP, "rne"), path.join(HOME, "config")]) fs.mkdirSync(d, { recursive: true });
 const EXE = path.join(APP, "RNEConverter" + (WIN ? ".exe" : ""));
 fs.copyFileSync(process.argv[2], EXE);
-for (const f of ["Start.vbs", "start.bat", "stop.bat"]) fs.copyFileSync(path.join(ROOT, f), path.join(APP, f));
+for (const f of ["Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"]) fs.copyFileSync(path.join(ROOT, f), path.join(APP, f));
 // Windows の Node.js の cpSync は、日本語を含むコピー先で写せないことがあるので 1 つずつ写す
 fs.mkdirSync(path.join(APP, "config"));
 for (const f of fs.readdirSync(path.join(ROOT, "config"))) fs.copyFileSync(path.join(ROOT, "config", f), path.join(APP, "config", f));
 if (!fs.existsSync(path.join(APP, "config/settings.json"))) throw new Error("試験の準備ができていません（config を写せない）");
 fs.copyFileSync(path.join(ROOT, "core/tests/fixtures/SAMPLE.tsv"), path.join(APP, "rne/A.tsv"));
 fs.writeFileSync(path.join(APP, "rne/A.RNE"), "x");
-fs.writeFileSync(path.join(HOME, "config/settings.json"), JSON.stringify({ extract: { mode: "tsv_dir" }, output: { save_dir: SHARE, replace_wait_sec: 0 }, server: { port: 8791, open_browser: false } }));
+fs.writeFileSync(path.join(HOME, "config/settings.json"), JSON.stringify({ extract: { mode: "tsv_dir" }, output: { save_dir: SHARE, replace_wait_sec: 0 }, server: { port: 8791, port_retry: 5, open_browser: false } }));
 fs.writeFileSync(path.join(HOME, "config/rne_list.json"), JSON.stringify([{ enabled: true, rne: "A.RNE", output: "A" }]));
 const env = { ...process.env, RNE_CONVERTER_HOME: HOME };
 for (const k of Object.keys(env)) if (/^python/i.test(k)) delete env[k];
@@ -71,6 +72,13 @@ const alive = (p) => p.exitCode === null && p.signalCode === null;
 const info = () => JSON.parse(text(path.join(HOME, "runtime/instance.json")) || "{}");
 const cscript = (f) => spawnSync("cscript.exe", ["//Nologo", f], { env, encoding: "utf8", timeout: 60000 });
 const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { env, cwd: APP, encoding: "utf8", timeout: 90000 });
+
+/* 本物のコンソールの窓で bat を動かし、キーを打つ。映った文字と終了コード（rc=）を返す */
+function press(cmd, keys) {
+  const scr = path.join(TMP, "press.txt"); fs.rmSync(scr, { force: true });
+  spawnSync("powershell", ["-NoProfile", "-Command", `$p = Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File "${path.join(ROOT, "tests/windows/console.ps1")}" "${cmd}" "${scr}" -Keys "${keys};;"' -PassThru; if (-not $p.WaitForExit(50000)) { $p.Kill() }`], { env, cwd: APP, encoding: "utf8", timeout: 80000 });
+  return text(scr);
+}
 
 (async () => {
   if (WIN) {   // PE の見出しの Subsystem: 2 = 窓、3 = コンソール（開くと黒い画面が一緒に出る）
@@ -109,12 +117,12 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
     check("どのプロセスもポートで待ち受けていない", port.length === 0 && mine.size > 1, `${mine.size} プロセス: ${[...new Set(mine.values())].join(", ")}`);
     check("Python のプロセスを起こしていない", ![...mine.values()].some((x) => /python/i.test(x)));
     r = run(["--no-browser"]);
-    check("窓が動いている間、ブラウザ版は起動しない（rc=5）", r.status === 5 && text(path.join(HOME, "runtime/boot_state.js")).includes("デスクトップ版"), `rc=${r.status}`);
+    check("窓が動いている間、ブラウザ版は起動しない（rc=5）", r.status === 5 && (r.stdout + r.stderr).includes("デスクトップ版"), `rc=${r.status}`);
     r = WIN ? bat("stop.bat") : run(["--stop"]);
     const gone = await until(() => !alive(w), 30);
     let left = [];
     await until(() => (left = [...mine.keys()].filter((p) => processes().has(p))).length === 0, 20); // WebView は少し遅れて終わる
-    check("stop で窓が終わり、何も残らない", !!gone && w.exitCode === 0 && left.length === 0 && (!WIN || r.stdout.includes("exit code: 0")), `窓の rc=${w.exitCode} 残り=${left.length} ${WIN ? r.stdout.trim().split("\n").pop() : r.status}`);
+    check("stop で窓が終わり、何も残らない", !!gone && w.exitCode === 0 && left.length === 0 && r.status === 0, `窓の rc=${w.exitCode} 残り=${left.length} stop の rc=${r.status} ${r.stdout.trim()}`);
 
     // ---- ブラウザ版が先 ----
     if (WIN) {
@@ -122,10 +130,12 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
       check("Start.vbs が exe を起動する", c.status === 0, c.stdout + c.stderr);
     } else web = start(["--no-browser"]);
     const srv = await until(() => fs.existsSync(path.join(HOME, "runtime/server.json")) && JSON.parse(text(path.join(HOME, "runtime/server.json")) || "{}"), 40);
-    const url = (srv && srv.url) || "http://127.0.0.1:8791/";
-    const health = await fetch(new URL("api/health", url)).then((x) => x.json()).catch((e) => ({ error: String(e) }));
+    const url = (srv && srv.url) || "http://127.0.0.1:1/";
+    let health = {};
+    for (let i = 0; i < 60 && !health.ready; i++) { health = await fetch(new URL("api/health", url)).then((x) => x.json()).catch((e) => ({ error: String(e) })); await sleep(250); }
     check("ブラウザ版が起動して応答する", health.ready === true && health.mode === "browser", JSON.stringify(health));
-    check("待機画面に 100% と画面の場所が伝わる", /"pct": 100, "url": "http:\/\/127/.test(text(path.join(HOME, "runtime/boot_state.js"))), text(path.join(HOME, "runtime/boot_state.js")).slice(0, 200));
+    check("設定に残っているポート番号（8791）は使わない", ![8791, 8792, 8793, 8794, 8795].includes(+new URL(url).port), url);
+    if (WIN) { r = bat("launcher_check.bat"); check("launcher_check.bat は 0 と、画面の場所の入った 1 行", r.status === 0 && r.stdout.trim() === `ブラウザ版が使えます(${url})`, `rc=${r.status} ${r.stdout}`); }
     check("待ち受けはこの PC の中だけ（127.0.0.1）", new URL(url).hostname === "127.0.0.1");
     w2 = start([]);
     await sleep(6000); shot("blocked");
@@ -134,6 +144,30 @@ const bat = (cmd) => spawnSync("cmd.exe", ["/d", "/c", `call ${cmd} < nul`], { e
     if (WIN) { r = bat("start.bat --no-browser"); check("start.bat で 2 つ目を起動しても、動いている画面を使って終わる", r.stdout.includes("exit code: 0"), r.stdout.slice(-300)); }
     r = run(["--stop"]);
     check("--stop でブラウザ版が終わる", r.status === 0 && !!(await until(() => !processes().has(health.pid), 30)), `rc=${r.status}`);
+
+    // ---- 処理中（契約確認の試験の印）は止めない ----
+    const busy = async () => {
+      const p = spawn(EXE, ["--browser", "--launcher-protocol", "1"], { env: { ...env, LAUNCHER_CONTRACT_TEST_BUSY: "1" }, cwd: TMP, stdio: "ignore" });
+      await until(() => run(["--status"]).stdout.includes('"busy"'), 30);
+      return p;
+    };
+    web = await busy();
+    r = WIN ? bat("stop.bat") : run(["--stop", "--ask"]);
+    check("キーを押せない時の stop.bat は、訊かずに 3 を返す", r.status === 3 && r.stdout.includes("処理中") && !r.stdout.includes("Y/N") && alive(web), `rc=${r.status} ${r.stdout.trim()}`);
+    if (WIN) {
+      r = bat("launcher_stop.bat");
+      check("launcher_stop.bat は訊かずに 3 と理由の 1 行", r.status === 3 && r.stdout.trim().split("\n").length === 1 && alive(web), `rc=${r.status} ${r.stdout.trim()}`);
+      let scr = press("stop.bat", "n");
+      check("stop.bat で N なら止めず 3", scr.includes("(Y/N)") && scr.includes("rc=3") && alive(web), scr);
+      scr = press("stop.bat", "");
+      check("stop.bat で Enter だけなら止めず 3（既定は N）", scr.includes("(Y/N)") && scr.includes("rc=3") && alive(web), scr);
+      scr = press("stop.bat", "y");
+      check("stop.bat で Y なら強制終了して 0", scr.includes("(Y/N)") && scr.includes("rc=0") && !!(await until(() => !alive(web), 20)), scr);
+      web = await busy();
+      r = bat("launcher_stop.bat --force");
+    } else r = run(["--stop", "--force"]);
+    check("--force なら止めて 0", r.status === 0 && !!(await until(() => !alive(web), 20)), `rc=${r.status} ${r.stdout.trim()}`);
+
     if (WIN) {
       const shows = (t) => t.includes("exit code: 0") && t.includes("設定");
       r = bat("start.bat --check-config");

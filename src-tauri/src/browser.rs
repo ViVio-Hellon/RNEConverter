@@ -3,22 +3,24 @@
 //! 【多重起動】  web.lock を取れたプロセスだけがサーバーになる。2 つ目の起動は、動いているサーバーの /api/health で
 //!              アプリ ID を確かめてから、その画面をブラウザで開いて終わる（新しいサーバーは立てない）。
 //! 【入れ替え】  動いている画面が古い版（Python 版も含む）なら、終了させて新しい版で起動し直す。
-//! 【後片付け】  応答しない前回の画面や、強制終了で残った記録は、次の起動か stop.bat で片付ける。
+//!              変換中・未保存なら入れ替えない。ランチャーからの起動では入れ替えず、動いている方を使う（連携契約 v1 §3）。
+//! 【後片付け】  応答しない前回の画面（変換中でないもの）や、強制終了で残った記録は、次の起動か stop.bat で片付ける。
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use rneconverter_core::bootstate::{self, Boot};
+use rneconverter_core::control::{self, emit_error};
 use rneconverter_core::instance::{self, InstanceLock};
 use rneconverter_core::locking::{local_lock, pid_of, read_lock, same_process, Held};
 use rneconverter_core::paths::AppPaths;
 use rneconverter_core::pyfmt::{dumps, now};
 use rneconverter_core::web::{self, reply, server_config, App, Mode, Request, Response, MAX_BODY, WATCH_SEC};
-use rneconverter_core::{buildinfo, logsetup, sys};
+use rneconverter_core::{buildinfo, sys};
 use serde_json::{json, Value};
 
 const LOG: &str = "rneconverter.web";
@@ -35,29 +37,13 @@ pub struct Opts {
     pub ready: Option<Slot>,
 }
 
-/// 待機画面（Start.vbs から）。起動に時間がかかる時・起動できない時に、理由と進み具合が見えるようにする
-pub fn show_wait_screen(p: &AppPaths) {
-    bootstate::write(&p.runtime, "ツールを起動しています", 25, Boot::default());
-    let f = p.runtime.join("loading.html");
-    if std::fs::write(&f, include_str!("../../core/assets/web/loading.html")).is_ok() {
-        sys::open_path(&f.to_string_lossy());
-    }
-}
-
-fn log_dir(p: &AppPaths) -> String {
-    logsetup::status()["active"].as_str().filter(|d| !d.is_empty()).map_or_else(|| p.logs.display().to_string(), str::to_string)
-}
-
-fn boot(p: &AppPaths, stage: &str, pct: i64) {
-    bootstate::write(&p.runtime, stage, pct, Boot::default());
-}
-
-fn boot_failed(p: &AppPaths, pct: i64, error: &str) {
-    bootstate::write(&p.runtime, "起動できませんでした", pct, Boot { error, log_dir: &log_dir(p), ..Boot::default() });
+/// 起動できない。人の起動なら窓で、ランチャー管理下なら通知で知らせる
+fn failed(p: &AppPaths, code: &str, msg: &str) {
+    emit_error(&p.app_id, "browser", code, msg);
+    crate::notify(msg);
 }
 
 pub fn serve(p: &AppPaths, o: Opts) -> i32 {
-    boot(p, "設定を確認しています", 45);
     serve_once(p, &o, false)
 }
 
@@ -69,9 +55,7 @@ fn serve_once(p: &AppPaths, o: &Opts, replaced: bool) -> i32 {
             Ok(None) if replaced && t0.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(200)),
             Ok(l) => break l,
             Err(e) => {
-                let msg = format!("データの場所に書けません: {e}");
-                boot_failed(p, 45, &msg);
-                crate::notify(&msg);
+                failed(p, "data_unavailable", &format!("データの場所に書けません: {e}"));
                 return 1;
             }
         }
@@ -82,18 +66,20 @@ fn serve_once(p: &AppPaths, o: &Opts, replaced: bool) -> i32 {
         // 印がまだ無いのは、デスクトップ版が起動している最中
         if desktop || (other.is_none() && !p.runtime.join("web.lock").exists()) {
             let pid = other.as_ref().map_or(0, pid_of);
-            let front = instance::bring_to_front(pid);
-            let msg = format!(
-                "デスクトップ版の RNE Converter が動いています{}。ブラウザ版は起動しません。デスクトップ版の窓を使ってください。",
-                if front { "（窓を前に出しました）" } else { "" }
-            );
+            let msg = "デスクトップ版の RNE Converter が動いています。ブラウザ版は起動しません。デスクトップ版の窓を使ってください。";
             log::warn!(target: LOG, "{msg}（pid={pid}）");
-            bootstate::write(&p.runtime, "デスクトップ版が動いています", 100, Boot { error: &msg, ..Boot::default() });
+            emit_error(&p.app_id, "browser", "already_running_other_mode", msg);
+            if !control::launcher() && !instance::bring_to_front(pid) && o.open_browser.is_none() {
+                crate::notify(msg); // 窓を前に出せたなら、それで伝わる
+            }
             return 5;
         }
     }
+    if control::launcher() && inst.is_none() {
+        return crate::control::reused(p, "browser");
+    }
     let cfg = server_config(p);
-    let open = o.open_browser.unwrap_or(cfg.open_browser);
+    let open = o.open_browser.unwrap_or(cfg.open_browser) && !control::launcher();
     match local_lock(&p.runtime, "web.lock") {
         Ok(lock) => listen(p, o, cfg, open, lock),
         Err(_) => {
@@ -124,33 +110,30 @@ fn join_running(p: &AppPaths, o: &Opts, open: bool, replaced: bool) -> i32 {
                 break;
             }
         }
-        if health.is_none() && end_unresponsive(p, "起動") {
-            boot(p, "応答しない前回の画面を終了しました。起動し直しています", 45);
+        // 変換中かもしれない（app.lock を握っている）ものは落とさない
+        let busy = read_lock(&p.runtime.join("app.lock")).is_some_and(|v| same_process(&v));
+        if health.is_none() && !busy && end_unresponsive(p, "起動") {
             return serve_once(p, o, true);
         }
     }
     let Some(h) = health else {
-        let msg = "RNE Converter は起動中ですが、画面に接続できません。少し待ってからもう一度起動するか、stop.bat で終了してから起動してください。";
-        boot_failed(p, 50, msg);
-        crate::notify(msg);
+        crate::notify("RNE Converter は起動中ですが、画面に接続できません（変換中かもしれません）。少し待ってからもう一度起動するか、stop.bat で終了してから起動してください。");
         return 3;
     };
     let url = read_lock(&p.runtime.join("server.json")).and_then(|v| v["url"].as_str().map(str::to_string)).unwrap_or(url);
     let mine = o.build.clone().unwrap_or_else(buildinfo::current);
     let theirs = h["build"].as_str().unwrap_or("?");
-    if theirs != mine && h["running"] != true {
+    if theirs != mine && h["running"] != true && h["busy"] != true {
         // 新しい版に入れ替えた後、古い版の画面が残っている。そのまま開くと古い方を使うことになるので、終了させて起動し直す
         log::warn!(target: LOG, "動いている画面は古い版です（{theirs} → {mine}）。終了させて新しい版で起動し直します");
-        boot(p, "古い版の画面を終了しています", 40);
-        if !replaced && request_shutdown(&url) && wait_gone(&p.runtime.join("web.lock"), Duration::from_secs(20)) {
+        if !replaced && request_shutdown(&url, r#"{"if_idle": true}"#).is_some_and(|r| r.0 == 200) && wait_gone(&p.runtime.join("web.lock"), Duration::from_secs(20)) {
             return serve_once(p, o, true);
         }
         log::error!(target: LOG, "古い版の画面を終了できませんでした。そのまま開きます");
     } else if theirs != mine {
-        log::warn!(target: LOG, "動いている画面は古い版ですが、実行中のため入れ替えません。終わってから起動し直してください");
+        log::warn!(target: LOG, "動いている画面は古い版ですが、実行中か、保存していない変更があるため入れ替えません。終わってから起動し直してください");
     }
     log::info!(target: LOG, "すでに起動しています。開いている画面を表示します: {url}");
-    bootstate::write(&p.runtime, "すでに起動しています。画面に移ります", 100, Boot { url: &url, ..Boot::default() });
     if open {
         open_browser(&url);
     }
@@ -163,29 +146,20 @@ fn open_browser(url: &str) {
     }
 }
 
-/// サーバーになる。終わるまで戻らない
+/// サーバーになる。終わるまで戻らない。
+/// ポートは OS に選ばせる（ポート 0）。**決まった番号へ戻る道は持たない**（--port は試験用だけ）
 fn listen(p: &AppPaths, o: &Opts, cfg: web::ServerCfg, open: bool, lock: Held) -> i32 {
-    let first = o.port.unwrap_or(cfg.port);
-    let tries: Vec<u16> = if first == 0 { vec![0] } else { (0..cfg.port_retry).filter_map(|i| first.checked_add(i)).collect() };
-    let mut last = String::new();
-    let bound = tries.iter().find_map(|n| {
-        TcpListener::bind(("127.0.0.1", *n))
-            .map_err(|e| {
-                last = e.to_string();
-                log::warn!(target: LOG, "ポート {n} は使用中です（{e}）");
-            })
-            .ok()
-    });
-    let Some(listener) = bound else {
-        drop(lock);
-        let msg = format!("画面用のポートを確保できませんでした（{}〜{}）: {last}", tries[0], tries[tries.len() - 1]);
-        boot_failed(p, 60, &msg);
-        crate::notify(&msg);
-        return 4;
+    let listener = match TcpListener::bind(("127.0.0.1", o.port.unwrap_or(0))) {
+        Ok(l) => l,
+        Err(e) => {
+            drop(lock);
+            failed(p, "bind_failed", &format!("画面用のポートを確保できませんでした: {e}"));
+            return 4;
+        }
     };
     let app = App::new(p.clone(), Mode::Browser, cfg.idle_exit_minutes as f64 * 60.0, o.build.clone().unwrap_or_else(buildinfo::current));
-    let port = listener.local_addr().map_or(first, |a| a.port());
-    app.port.store(port, std::sync::atomic::Ordering::SeqCst);
+    let port = listener.local_addr().map_or(0, |a| a.port());
+    app.port.store(port, SeqCst);
     let url = app.url();
     let info_file = p.runtime.join("server.json");
     let info = json!({"url": url, "pid": std::process::id(), "port": port, "started": app.started_at, "instance": app.instance});
@@ -193,8 +167,9 @@ fn listen(p: &AppPaths, o: &Opts, cfg: web::ServerCfg, open: bool, lock: Held) -
         log::error!(target: LOG, "接続先の記録を書けません: {e}");
     }
     log::info!(target: LOG, "画面を開始しました: {url} (pid={})", std::process::id());
-    boot(p, "画面を準備しています", 70);
-    after_start(p.clone(), url, open, o.ready.clone().map(|r| (r, app.clone())));
+    app.watch_control();
+    let broken = Arc::new(AtomicBool::new(false));
+    prepare(app.clone(), open, o.ready.clone(), broken.clone());
 
     let served = http(app.clone(), listener);
     if let Err(e) = served {
@@ -205,29 +180,42 @@ fn listen(p: &AppPaths, o: &Opts, cfg: web::ServerCfg, open: bool, lock: Held) -
     drop(lock);
     let why = app.reason();
     log::info!(target: LOG, "画面を終了しました（{}）", if why.is_empty() { "停止" } else { &why });
-    0
+    i32::from(broken.load(SeqCst))
 }
 
-/// 実際に応答してからブラウザを開く
-fn after_start(p: AppPaths, url: String, open: bool, ready: Option<(Slot, Arc<App>)>) {
+/// 待ち受けを始めたあとの準備。ブラウザは先に開き、終わるまでは待機画面を見せる
+fn prepare(app: Arc<App>, open: bool, slot: Option<Slot>, broken: Arc<AtomicBool>) {
     std::thread::spawn(move || {
-        boot(&p, "接続を確認しています", 90);
-        let ok = (0..50).any(|i| {
+        let url = app.url();
+        app.boot("接続を確認しています", 30);
+        // 実際に応答することを確かめてから開く
+        let answers = (0..50).any(|i| {
             if i > 0 {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            probe(&url, &p.app_id, Duration::from_millis(500)).is_some()
+            probe(&url, &app.paths.app_id, Duration::from_millis(500)).is_some()
         });
-        if ok {
-            bootstate::write(&p.runtime, "起動しました", 100, Boot { url: &url, ..Boot::default() });
-        } else {
-            boot_failed(&p, 90, &format!("画面のサーバーに接続できません: {url}"));
-        }
-        if let Some((slot, app)) = ready {
-            *slot.lock().unwrap() = Some(app);
+        if !answers {
+            log::error!(target: LOG, "画面のサーバーに接続できません: {url}");
+            if control::launcher() {
+                broken.store(true, SeqCst);
+                emit_error(&app.paths.app_id, "browser", "internal", "画面のサーバーに接続できません。セキュリティ製品がこの PC の中の通信を止めていないか確かめてください。");
+                return app.request_shutdown("接続できない");
+            }
         }
         if open {
             open_browser(&url);
+        }
+        app.boot("設定を確認しています", 45);
+        let _ = web::settings_api::load_form(&app.paths); // 読めなくても画面は開く（画面が理由を出す）
+        #[cfg(debug_assertions)] // 画面の試験で待機画面を見るため（配る exe には入らない）
+        if let Some(ms) = std::env::var("RNE_TEST_BOOT_MS").ok().and_then(|v| v.parse().ok()) {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        app.boot("画面を準備しています", 90);
+        app.mark_ready();
+        if let Some(slot) = slot {
+            *slot.lock().unwrap() = Some(app);
         }
     });
 }
@@ -330,19 +318,19 @@ pub fn probe(url: &str, app_id: &str, limit: Duration) -> Option<Value> {
 }
 
 /// 起動中の画面に終了を頼む（トークンは画面から 1 回取得する。同じ PC の同じ利用者だけが読める）
-fn request_shutdown(url: &str) -> bool {
+pub fn request_shutdown(url: &str, body: &str) -> Option<(u16, String)> {
     let sent = (|| {
         let (_, html) = call(url, "GET", "/", "", "", Duration::from_secs(3))?;
         let token = html.split("name=\"app-token\" content=\"").nth(1)?.split('"').next()?.to_string();
-        call(url, "POST", "/api/shutdown", &token, r#"{"force": true}"#, Duration::from_secs(5)).filter(|r| r.0 == 200)
+        call(url, "POST", "/api/shutdown", &token, body, Duration::from_secs(5))
     })();
     if sent.is_none() {
         log::error!(target: LOG, "終了を要求できませんでした: {url}");
     }
-    sent.is_some()
+    sent
 }
 
-fn wait_until(limit: Duration, step: Duration, mut f: impl FnMut() -> bool) -> bool {
+pub fn wait_until(limit: Duration, step: Duration, mut f: impl FnMut() -> bool) -> bool {
     let t0 = Instant::now();
     loop {
         if f() {
@@ -361,7 +349,7 @@ fn wait_gone(f: &Path, limit: Duration) -> bool {
 
 /// 画面のサーバーが応答しない時: ロックの持ち主が本当に前回のこのツールなら終わらせ、ロックと接続先の記録を片付ける。
 /// 持ち主がもういなければ（PC の再起動・強制終了の後）、記録だけ片付ける。片付けたら true
-fn end_unresponsive(p: &AppPaths, why: &str) -> bool {
+pub fn end_unresponsive(p: &AppPaths, why: &str) -> bool {
     let lock = p.runtime.join("web.lock");
     let info = read_lock(&lock).unwrap_or(Value::Null);
     let pid = pid_of(&info);
@@ -387,62 +375,6 @@ fn end_unresponsive(p: &AppPaths, why: &str) -> bool {
     true
 }
 
-/// stop.bat から。起動中の版に正常終了を頼む。
-/// 窓はポートが無いので、runtime の stop_request.json で伝える
-pub fn stop_running(p: &AppPaths) -> i32 {
-    if let Some(other) = instance::holder(&p.runtime).filter(|i| i["kind"] == "desktop") {
-        return stop_desktop(p, &other, Duration::from_secs(30));
-    }
-    let info_file = p.runtime.join("server.json");
-    let Some(info) = read_lock(&info_file) else {
-        if p.runtime.join("web.lock").exists() {
-            end_unresponsive(p, "stop.bat"); // 接続先の記録が無いのにロックだけ残っている
-        }
-        log::info!(target: LOG, "起動中の画面はありません");
-        return 0;
-    };
-    let url = info["url"].as_str().unwrap_or("");
-    if probe(url, &p.app_id, Duration::from_secs(2)).is_none() {
-        // 応答しない画面が残っている、または前回の記録だけが残っている。どちらも片付けて、次は普通に起動できるようにする
-        log::info!(target: LOG, "起動中の画面に接続できません: {url}");
-        if end_unresponsive(p, "stop.bat") {
-            log::info!(target: LOG, "片付けました。Start.vbs で起動できます");
-            return 0;
-        }
-        return 1;
-    }
-    if !request_shutdown(url) {
-        return 1;
-    }
-    if wait_until(Duration::from_secs(20), Duration::from_millis(200), || !info_file.exists()) {
-        log::info!(target: LOG, "画面を終了しました");
-        return 0;
-    }
-    log::warn!(target: LOG, "終了を要求しましたが、まだ終わっていません（実行中の処理を止めています）");
-    1
-}
-
-/// 窓に終了を頼む。応答しなければ止める（SymNavi などの子も OS がまとめて止める）
-fn stop_desktop(p: &AppPaths, info: &Value, limit: Duration) -> i32 {
-    let pid = pid_of(info);
-    log::info!(target: LOG, "デスクトップ版（pid={pid}）に終了を頼みます");
-    if let Err(e) = instance::request_stop(&p.runtime, pid) {
-        log::error!(target: LOG, "終了を頼めません: {e}");
-    }
-    let gone = || !same_process(info);
-    if wait_until(limit, Duration::from_millis(300), gone) {
-        log::info!(target: LOG, "デスクトップ版を終了しました");
-        return 0;
-    }
-    log::warn!(target: LOG, "デスクトップ版が {} 秒たっても終わらないため、止めます（pid={pid}）", limit.as_secs());
-    sys::kill_pid(pid);
-    if wait_until(Duration::from_secs(5), Duration::from_millis(100), gone) {
-        return 0;
-    }
-    log::error!(target: LOG, "デスクトップ版（pid={pid}）を止められませんでした");
-    1
-}
-
 #[cfg(test)]
 #[path = "browser_tests.rs"]
-mod tests;
+pub mod tests;

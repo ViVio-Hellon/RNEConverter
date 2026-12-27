@@ -47,7 +47,7 @@
 | 15 | 画面の API 17 本、トークン・Host の確認、データ確認、フォルダ選択 | `web/*.py` | `web/*.rs` |
 | 16 | 多重起動・古い版の入れ替え・応答しない画面の片付け・自動終了・スリープ復帰 | `server.py` | `web/mod.rs`、`src-tauri/src/browser.rs` |
 | 17 | ブラウザ版とデスクトップ版の排他、stop.bat | `instance.py` | `instance.rs` |
-| 18 | 待機画面の進み具合 | `bootstate.py` | `bootstate.rs` |
+| 18 | 待機画面の進み具合 | `bootstate.py` | 1.1.0 からは exe が自分で返す（`web/mod.rs` の `/api/health`・`assets/web/loading.html`） |
 | 19 | 旧画面（`--gui`）・進捗だけの小窓（`--ui`） | `gui.py` `progress.py` | Tauri の窓 |
 | 20 | コマンド: `--web --no-browser --stop --run --only --extract-mode --check-config` | `main.py` | 同じ名前で exe に付ける |
 | 21 | accdb / TSV → sqlite3 の移行ツール | `tools/accdb_to_sqlite.py` | `RNEConverter.exe --to-sqlite …` |
@@ -74,7 +74,7 @@ RNEConverter.exe（Rust。Python 不要）
 ```
 
 - **窓（既定）**: `app://localhost` の要求を同じプロセスの `handle` に渡す。**ポートも子プロセスも使わない**。
-- **ブラウザ版（`--web`。Start.vbs / start.bat）**: Axum が 127.0.0.1 で受けて同じ `handle` に渡す。WebView2 が無い PC でも動く。
+- **ブラウザ版（`--browser`・`--web`。Start.vbs / start.bat）**: Axum が 127.0.0.1 で受けて同じ `handle` に渡す。WebView2 が無い PC でも動く。
 - vbs は cscript がファイルとして読むので、使う時に `<データの場所>\runtime\scripts` へ書き出す。
 - 32bit の `SymNaviA.dll` は 64bit の exe から読めないため、Windows 標準の 32bit PowerShell を今までどおり仲介に使う。
 - C ランタイム・SQLite は exe に組み込む（PC に何も入れなくてよい）。
@@ -107,7 +107,7 @@ Parquet は中身・型・付けた情報が同じで、圧縮後のバイト列
 | 移行前の出力との突き合わせ | いろいろな値を並べた表 10 個と xls 12 個について、Python 版が出した結果と比べる（型・値・CSV のバイト列・Parquet の中身・列名・cp932 の全文字） | `core/tests/golden.rs`・`core/src/cp932.rs`。CI で毎回 |
 | 両方を動かして比べる | Python 版と Rust 版を同じ設定で動かし、コマンド 6 通り・できたファイル・実行記録・画面の API・設定の保存・画面のログを比べた。加えて、でたらめな表 56 個と xls 72 個 | 移行時に 1 回（Python を消す前） |
 | 部品の試験 | 下の表 | `cargo test --workspace` |
-| 画面 | 実際の Chromium で 6 本 | `tests/browser/` |
+| 画面 | 実際の Chromium で 7 本 | `tests/browser/` |
 | 窓・起動用のファイル | exe を起動。窓・小窓・ポート不使用・排他・Start.vbs・start.bat・stop.bat・終了コード | `tests/desktop_smoke.js` |
 | SymNavi との連携 | 偽の SymNavi（DDE）と偽の SymNaviA.dll（32bit）。窓の見張り・クリップボード・32bit PowerShell は本物 | `tests/windows/e2e.js` |
 | Python の無い Windows | Windows Server Core のコンテナで、変換・ブラウザ版・終了まで | `tests/windows/no_python.ps1` |
@@ -133,7 +133,7 @@ Parquet は中身・型・付けた情報が同じで、圧縮後のバイト列
 | `test_main_flow.py` | 失敗しても続ける、選んだ形式だけ、照合、並行、進み具合 | `job_tests.rs`、`progress.rs` |
 | `test_naviapi.py` | 環境変数で渡す、止まったら終わらせる、比べる | `extract/naviapi.rs`、`windows/e2e.js` |
 | `test_parquet.py` | 型・空欄・型違いの値・どの値の違いも見つける・壊れたファイル | `store/parquet_check.rs`、`golden.rs` |
-| `test_robustness.py` | UNC、ロック、遅い共有、待機画面、以前の場所からの写し | `store/reader.rs`、`locking.rs`、`web/checks.rs`、`bootstate.rs`、`paths.rs` |
+| `test_robustness.py` | UNC、ロック、遅い共有、待機画面、以前の場所からの写し | `store/reader.rs`、`locking.rs`、`web/checks.rs`、`tests/browser/boot_and_rne.js`、`paths.rs` |
 | `test_store.py` | 生成・配布・世代ファイル・列名の重複 | `store/publisher.rs`、`transform/tsv_reader.rs`、`job_tests.rs`。「整数に入りきらない値」は型で防いだため起きない |
 | `test_symnavi.py` | DDE の流れ 40 本（送り直し・小窓・続けて使う・クリップボード・拡張 API） | `extract/symnavi_tests.rs`、`transform/xls_reader.rs`、`transform/text.rs`。Store 版 Python の確認だけは対象が無くなった |
 | `test_typing_rules.py` | 型の判定 | `transform/typing_rules.rs`、`golden.rs` |

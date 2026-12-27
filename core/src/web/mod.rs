@@ -4,6 +4,7 @@
 //!              実行中にもう一度「実行」を押しても 409 で弾き、今の実行を見せる。
 //!              設定は revision で守る。別のタブが先に保存していたら 409 にして上書きしない。
 //! 【放置】      DB や共有フォルダの接続は持たない（実行のたびに開閉）。
+//!              変換中・保存していない変更がある間は、どの条件でも自分からは終わらない。
 //!              ブラウザ版は、画面をすべて閉じたら（画面が閉じる時に /api/bye で知らせる）、少し待って自動で終わる。
 //!              画面が開いたまま問い合わせが来ない時（ブラウザが裏のタブを眠らせた等）は、
 //!              idle_exit_minutes（既定 12 時間）待ってから終わる。PC のスリープ中は数えない
@@ -16,7 +17,7 @@ pub mod state;
 mod views;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU16, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,9 +26,11 @@ use serde_json::{json, Value};
 
 use crate::config::{self, Settings};
 use crate::error::{Error, Kind, Result};
+use crate::control;
 use crate::extract::{procs, winwatch};
+use crate::instance;
 use crate::job::{self, Job};
-use crate::locking::local_lock;
+use crate::locking::{clear_share_of, local_lock};
 use crate::logsetup::{self, Level};
 use crate::paths::AppPaths;
 use crate::progress::{ConsoleReporter, Reporter};
@@ -43,6 +46,10 @@ const CLOSED_GRACE_SEC: f64 = 120.0;
 /// 見張りの間隔。これより大きく時間が飛んだら（SLEEP_GAP_SEC）、PC がスリープしていたとみなす
 pub const WATCH_SEC: u64 = 15;
 const SLEEP_GAP_SEC: f64 = 90.0;
+/// これだけ画面から何も来なければ「画面が答えない」とみなす（裏のタブの問い合わせは 1 分ごとまで落とされる）
+const SILENT_SEC: f64 = 180.0;
+/// 停止の頼みと状態の見回り
+const CONTROL_MS: u64 = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -59,11 +66,21 @@ impl Mode {
 /// 画面とのつながり（ブラウザ版の自動終了に使う）
 struct Session {
     last_seen: f64,
-    /// 開いている画面（タブ）→ 最後に問い合わせた時刻
-    tabs: HashMap<String, f64>,
+    /// 開いている画面（タブ）
+    tabs: HashMap<String, Tab>,
     /// 最後の画面が閉じられた時刻（/api/bye）
     closed_at: Option<f64>,
     last_tick: Option<f64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Tab {
+    /// 最後に問い合わせた時刻
+    seen: f64,
+    /// 保存していない変更がある（画面を開いてから利用者が変えたもの）
+    dirty: bool,
+    /// ブラウザが眠らせた。眠っている間は変わらないので、知らせが来なくても最後の状態を信じてよい
+    asleep: bool,
 }
 
 pub struct App {
@@ -78,6 +95,15 @@ pub struct App {
     /// ブラウザ版のポート
     pub port: AtomicU16,
     pub idle_exit_sec: f64,
+    /// 業務画面を開ける
+    ready: AtomicBool,
+    /// 準備の段階（待機画面に出す）
+    boot: Mutex<(String, i64)>,
+    /// 終わることに決めた（もう実行を始めない）
+    stopping: AtomicBool,
+    /// 「止めてよいか」の判断と、実行の開始が入れ違わないように
+    gate: Mutex<()>,
+    test_busy: bool,
     session: Mutex<Session>,
     sink: u64,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -116,6 +142,11 @@ impl App {
             build,
             port: AtomicU16::new(0),
             idle_exit_sec,
+            ready: AtomicBool::new(false),
+            boot: Mutex::new(("ツールを起動しています".into(), 25)),
+            stopping: AtomicBool::new(false),
+            gate: Mutex::default(),
+            test_busy: control::test_busy(),
             session: Mutex::new(Session { last_seen: now(), tabs: HashMap::new(), closed_at: None, last_tick: None }),
             thread: Mutex::new(None),
             stopper: OnceLock::new(),
@@ -167,7 +198,13 @@ impl App {
             Ok(s) if !checks::has_blocking(&checks) => s,
             _ => return (400, json!({"error": "実行できません。下の確認結果を直してください。", "checks": checks})),
         };
-        let Some(job_id) = self.state.try_start(started_by) else {
+        let gate = self.gate.lock().unwrap_or_else(|x| x.into_inner());
+        if self.stopping.load(SeqCst) {
+            return (409, json!({"error": "ツールを終了しているため、実行を始められません。", "status": self.state.snapshot()}));
+        }
+        let started = self.state.try_start(started_by);
+        drop(gate);
+        let Some(job_id) = started else {
             return (409, json!({"error": "すでに実行中です（別のタブか、この画面から開始されています）。進捗を表示します。", "status": self.state.snapshot()}));
         };
         let me = self.clone();
@@ -218,6 +255,12 @@ impl App {
             while !th.is_finished() && t0.elapsed() < Duration::from_secs(15) {
                 std::thread::sleep(Duration::from_millis(50));
             }
+            if !th.is_finished() {
+                // 待ち切れずに exe を終える。配布の途中なら、書きかけの一時ファイルと配布中の印を残さない
+                if let Ok(s) = config::load(&self.paths) {
+                    clear_share_of(s.output.save_dir.as_ref(), std::process::id());
+                }
+            }
         }
     }
 
@@ -241,6 +284,7 @@ impl App {
 
     pub fn request_shutdown(self: &Arc<Self>, reason: &str) {
         *self.reason.lock().unwrap() = reason.into();
+        self.stopping.store(true, SeqCst);
         let me = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300)); // 応答を返し切ってから止める
@@ -251,13 +295,134 @@ impl App {
         });
     }
 
-    /// 画面から問い合わせがあった（tab = 画面ごとの番号）
-    fn seen(&self, tab: &str, t: f64) {
+    // ---------- 止めてよいか（連携契約 v1 §5・§6） ----------
+    /// 処理中・未保存のわけ。空なら、どちらでもない
+    fn busy_why(&self) -> &'static str {
+        if self.test_busy {
+            "処理中です（契約確認の試験）"
+        } else if self.state.running() {
+            "変換を実行中です"
+        } else if self.session.lock().unwrap().tabs.values().any(|t| t.dirty) {
+            "保存していない設定の変更があります"
+        } else {
+            ""
+        }
+    }
+
+    /// 画面が答えず、保存していない変更があるか分からない
+    fn unsure(&self, t: f64) -> bool {
+        let s = self.session.lock().unwrap();
+        (self.mode == Mode::Desktop && s.tabs.is_empty()) || s.tabs.values().any(|x| !x.asleep && t - x.seen > SILENT_SEC)
+    }
+
+    /// 止めてよくないわけ（日本語の 1 行）。止めてよければ None
+    fn stop_blocker(&self, t: f64) -> Option<String> {
+        match self.busy_why() {
+            "" if self.unsure(t) => Some("画面が答えないため、保存していない変更があるか分かりません。画面を確かめてください。".into()),
+            "" => None,
+            w if w.starts_with("保存") => Some(format!("{w}。画面で保存するか、元に戻してから止めてください。")),
+            w => Some(format!("{w}。終わってから止めてください。")),
+        }
+    }
+
+    /// 終わる。force でなければ、処理中・未保存・分からない ときは止めずに、わけを返す
+    fn try_quit(self: &Arc<Self>, force: bool, reason: &str) -> std::result::Result<(), String> {
+        let _gate = self.gate.lock().unwrap_or_else(|x| x.into_inner());
+        if let Some(why) = self.stop_blocker(now()).filter(|_| !force) {
+            return Err(why);
+        }
+        self.request_shutdown(reason);
+        Ok(())
+    }
+
+    pub fn boot(&self, stage: &str, pct: i64) {
+        *self.boot.lock().unwrap() = (stage.into(), pct);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(SeqCst)
+    }
+
+    /// 業務画面を開けるようになった。ランチャー管理下なら知らせる（1 回だけ）
+    pub fn mark_ready(&self) {
+        if self.ready.swap(true, SeqCst) {
+            return;
+        }
+        // --status がすぐ「使える」と答えられるように、書けるまで少し粘る（ちょうど読まれていると置き換えに失敗する）
+        for _ in 0..20 {
+            if self.publish_state(&mut None) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let extra = if self.mode == Mode::Browser { json!({"url": self.url(), "reused": false}) } else { json!({"reused": false}) };
+        control::emit("ready", &self.paths.app_id, self.mode.name(), std::process::id(), extra);
+    }
+
+    /// いまの状態を instance.json に書く（変わった時だけ）。書けなかったら false
+    fn publish_state(&self, last: &mut Option<(&'static str, &'static str)>) -> bool {
+        static ONE: Mutex<()> = Mutex::new(()); // 古い状態で上書きしないように、判断から書き終わりまでを 1 つずつ
+        let _one = ONE.lock().unwrap_or_else(|x| x.into_inner());
+        let why = self.busy_why();
+        let state = if !self.is_ready() { "starting" } else if why.is_empty() { "ready" } else { "busy" };
+        let url = if self.mode == Mode::Browser { self.url() } else { String::new() };
+        if *last == Some((state, why)) || !instance::is_mine(&self.paths.runtime) {
+            return true;
+        }
+        let ok = instance::write_info(&self.paths.runtime, self.mode.name(), state, &url, why);
+        if ok {
+            *last = Some((state, why));
+        }
+        ok
+    }
+
+    /// 停止の頼み（--stop）を受け、状態を書く。終わるまで見回る
+    pub fn watch_control(self: &Arc<Self>) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let (mut last, mut tick) = (None, now());
+            while !me.stopping.load(SeqCst) {
+                let t = now();
+                if t - tick > 10.0 {
+                    // PC のスリープから戻った。眠っていた間は「答えない」に数えない
+                    me.session.lock().unwrap().tabs.values_mut().for_each(|x| x.seen = t);
+                }
+                tick = t;
+                me.publish_state(&mut last);
+                me.answer_stop();
+                std::thread::sleep(Duration::from_millis(CONTROL_MS));
+            }
+        });
+    }
+
+    fn answer_stop(self: &Arc<Self>) {
+        let Some(r) = instance::take_stop_request(&self.paths.runtime) else { return };
+        let (code, m) = match self.try_quit(r.force, "stop.bat") {
+            Ok(()) => (0, "終了します。".to_string()),
+            Err(why) => (3, why),
+        };
+        log::info!(target: LOG, "終了を頼まれました（{}）: {m}", if r.force { "強制" } else { "処理中・未保存なら止めない" });
+        if !r.id.is_empty() {
+            control::reply(&self.paths.runtime, &r.id, code, &m);
+        }
+    }
+
+    /// 画面から問い合わせがあった（tab = 画面ごとの番号。dirty = 保存していない変更があるか。言わなければ前のまま）
+    fn seen(&self, tab: &str, t: f64, dirty: Option<bool>) {
         let mut s = self.session.lock().unwrap();
         s.last_seen = t;
         if !tab.is_empty() {
-            s.tabs.insert(tab.chars().take(40).collect(), t);
+            let x = s.tabs.entry(tab.chars().take(40).collect()).or_default();
+            *x = Tab { seen: t, dirty: dirty.unwrap_or(x.dirty), asleep: false };
             s.closed_at = None;
+        }
+    }
+
+    /// ブラウザが画面を眠らせる（freeze）
+    fn asleep(&self, tab: &str, dirty: bool) {
+        self.seen(tab, now(), Some(dirty));
+        if let Some(x) = self.session.lock().unwrap().tabs.get_mut(tab) {
+            x.asleep = true;
         }
     }
 
@@ -283,7 +448,7 @@ impl App {
             s.closed_at = s.closed_at.map(|_| t);
         }
         s.last_tick = Some(t);
-        if self.state.running() {
+        if self.test_busy || self.state.running() || s.tabs.values().any(|x| x.dirty) {
             s.last_seen = t;
             return None;
         }
@@ -301,6 +466,11 @@ impl App {
             log::info!(target: LOG, "画面がすべて閉じられたため終了します");
         } else {
             log::info!(target: LOG, "画面からの問い合わせが {} 分なかったため終了します（画面が開いたまま応答しない）", (self.idle_exit_sec / 60.0) as i64);
+        }
+        // 判断したあとに実行が始まっていたら終わらない
+        let _gate = self.gate.lock().unwrap_or_else(|x| x.into_inner());
+        if !self.busy_why().is_empty() {
+            return false;
         }
         self.request_shutdown(why);
         true
@@ -385,6 +555,7 @@ fn same_secret(a: &str, b: &str) -> bool {
 /// 要求 1 件に答える
 pub fn handle(app: &Arc<App>, req: &Request) -> Response {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req.method.as_str() {
+        _ if waiting(app) && req.path.starts_with("/api/") && req.path != "/api/health" => error(503, "ツールの準備中です。少し待ってください。"),
         "GET" => get(app, req),
         "POST" => post(app, req),
         _ => text(405, "method not allowed"),
@@ -397,6 +568,9 @@ pub fn handle(app: &Arc<App>, req: &Request) -> Response {
             "/api/status" => "画面がツールにつながりました（状態の問い合わせ）",
             _ => return r,
         };
+        if req.path == "/api/status" {
+            app.mark_ready();
+        }
         let mut f = app.first.lock().unwrap();
         if !f.contains(&what) {
             f.push(what);
@@ -414,7 +588,12 @@ fn guard(app: &App, req: &Request, api: bool) -> Option<Response> {
     if api && !same_secret(req.header("x-app-token"), &app.token) {
         return Some(reply(403, &json!({"error": "画面の有効期限が切れました。ページを再読み込みしてください。", "reload": true})));
     }
-    app.seen(req.header("x-tab-id"), now());
+    let dirty = match req.header("x-dirty") {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    };
+    app.seen(req.header("x-tab-id"), now(), dirty);
     None
 }
 
@@ -432,19 +611,25 @@ fn failed(req: &Request, e: &Error) -> Response {
 
 fn get(app: &Arc<App>, req: &Request) -> Response {
     match req.path.as_str() {
-        // 待機画面（file:// のページ）が <script> で読む。起動していることと画面の URL だけを返す（トークンは返さない）
-        "/boot.js" if app.host_ok(req) => {
-            let info = json!({"rne": true, "app_id": app.paths.app_id, "url": app.url(), "instance": app.instance, "version": buildinfo::VERSION});
-            Response::new(200, format!("window.__rneBootProbe && window.__rneBootProbe({});\n", dumps(&info)), "text/javascript; charset=utf-8")
+        "/api/health" if app.host_ok(req) => {
+            let (stage, pct) = app.boot.lock().unwrap().clone();
+            reply(200, &json!({
+                "app_id": app.paths.app_id, "version": buildinfo::VERSION, "build": app.build, "pid": std::process::id(), "ready": app.is_ready(),
+                "instance": app.instance, "started": app.started_at, "running": app.state.running(), "mode": app.mode.name(),
+                "busy": !app.busy_why().is_empty(), "stage": stage, "pct": pct,
+            }))
         }
-        "/api/health" if app.host_ok(req) => reply(200, &json!({
-            "app_id": app.paths.app_id, "version": buildinfo::VERSION, "build": app.build, "pid": std::process::id(), "ready": true,
-            "instance": app.instance, "started": app.started_at, "running": app.state.running(), "mode": app.mode.name(),
-        })),
-        "/boot.js" | "/api/health" => text(403, "forbidden host"),
+        "/api/health" => text(403, "forbidden host"),
+        // 準備が終わるまでは待機画面だけを返す（トークンは渡さない）。画面は /api/health を見て、準備ができたら読み直す
+        "/" | "/index.html" if waiting(app) && app.host_ok(req) => Response::new(200, include_str!("../../assets/web/loading.html"), "text/html; charset=utf-8"),
         p if p.starts_with("/api/") => guard(app, req, true).unwrap_or_else(|| api_get(app, req).unwrap_or_else(|e| failed(req, &e))),
         _ => guard(app, req, false).unwrap_or_else(|| page(app, &req.path)),
     }
+}
+
+/// ブラウザ版の準備中（窓は、画面がつながった時が「準備ができた」）
+fn waiting(app: &App) -> bool {
+    app.mode == Mode::Browser && !app.is_ready()
 }
 
 fn api_get(app: &Arc<App>, req: &Request) -> Result<Response> {
@@ -452,6 +637,12 @@ fn api_get(app: &Arc<App>, req: &Request) -> Result<Response> {
     let (code, v) = match req.path.as_str() {
         "/api/status" => (200, app.status(q.get("since", "0").parse().unwrap_or(0))),
         "/api/settings" => (200, settings_api::load_form(&app.paths)?),
+        "/api/picks" => {
+            let saved = config_store::load_picks(&app.paths);
+            // 前の版で使っていたのに、選択がまだ移っていない（ブラウザ版は前のポートの記憶を読めない）
+            let used = app.paths.runtime.join("last_run.json").exists() || config_store::user_settings_path(&app.paths).exists();
+            (200, json!({"unpicked": saved, "used_before": used}))
+        }
         "/api/check" => (200, json!({"checks": checks::run_checks(&config::load(&app.paths))})),
         "/api/requirements" => (200, app.requirements()?),
         "/api/runs" => (200, app.runs(&q)),
@@ -473,6 +664,9 @@ const INDEX: &str = include_str!("../../assets/web/index.html");
 fn page(app: &App, path: &str) -> Response {
     let (body, ctype) = match path {
         "/" | "/index.html" => {
+            if app.mode == Mode::Desktop {
+                app.session.lock().unwrap().tabs.clear(); // 窓の画面は 1 つ。読み直したら前の画面はもう無い
+            }
             let html = INDEX
                 .replace("{{TOKEN}}", &app.token)
                 .replace("{{INSTANCE}}", &app.instance)
@@ -525,7 +719,12 @@ fn post(app: &Arc<App>, req: &Request) -> Response {
         if !same_secret(data["token"].as_str().unwrap_or(""), &app.token) {
             return error(403, "token");
         }
-        app.bye(data["tab"].as_str().unwrap_or(""), now());
+        let tab = data["tab"].as_str().unwrap_or("");
+        if data["asleep"] == true {
+            app.asleep(tab, data["dirty"] == true);
+        } else {
+            app.bye(tab, now());
+        }
         return reply(200, &json!({"ok": true}));
     }
     api_post(app, req, &data).unwrap_or_else(|e| failed(req, &e))
@@ -534,6 +733,12 @@ fn post(app: &Arc<App>, req: &Request) -> Response {
 fn api_post(app: &Arc<App>, req: &Request, data: &Value) -> Result<Response> {
     Ok(match req.path.as_str() {
         "/api/settings" => save_settings(app, data)?,
+        "/api/picks" => {
+            let names = data["unpicked"].as_array().and_then(|a| a.iter().map(|n| n.as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
+            let Some(names) = names else { return Ok(error(400, "作るファイルの指定が不正です")) };
+            config_store::save_picks(&app.paths, &names)?;
+            reply(200, &json!({"ok": true}))
+        }
         "/api/rne/resolve" => reply(200, &app.resolve_rne(data)),
         "/api/run" => {
             // 無ければ全部。空の一覧を「全部」と取り違えない
@@ -555,10 +760,18 @@ fn api_post(app: &Arc<App>, req: &Request, data: &Value) -> Result<Response> {
             reply(200, &json!({"dir": dir, "opened": crate::sys::open_path(&dir.to_string_lossy())}))
         }
         "/api/cancel" => reply(200, &app.cancel()),
+        // 画面が、保存していない変更の有無を知らせる（中身は見出しの x-dirty。`guard` が受け取っている）
+        "/api/client" => reply(200, &json!({"ok": true})),
+        // 新しい版への入れ替え。処理中・未保存なら終わらない
+        "/api/shutdown" if data["if_idle"] == true => match app.try_quit(false, "新しい版への入れ替え") {
+            Ok(()) => reply(200, &json!({"stopping": true})),
+            Err(why) => error(409, why),
+        },
         "/api/shutdown" if app.state.running() && !truthy(data.get("force")) => reply(409, &json!({
             "error": "実行中です。中断して終了する場合は、もう一度「終了」を押してください。", "message": "実行中です。中断して終了しますか？",
         })),
         "/api/shutdown" => {
+            let _gate = app.gate.lock().unwrap_or_else(|x| x.into_inner());
             app.request_shutdown("user");
             reply(200, &json!({"stopping": true}))
         }
@@ -587,10 +800,9 @@ fn save_settings(app: &App, data: &Value) -> Result<Response> {
     Ok(reply(200, &json!({"revision": rev, "problems": problems})))
 }
 
-/// settings.json の server 節（ブラウザ版だけが使う）
+/// settings.json の server 節（ブラウザ版だけが使う）。
+/// port・port_retry は使わない（ポートは毎回 OS が選ぶ。設定に残してあるのは、Python 版のランチャーが登録の時に読むため）
 pub struct ServerCfg {
-    pub port: u16,
-    pub port_retry: u16,
     pub idle_exit_minutes: i64,
     pub open_browser: bool,
 }
@@ -599,8 +811,6 @@ pub fn server_config(p: &AppPaths) -> ServerCfg {
     let sv = config_store::load_raw_settings(p).ok().and_then(|mut o| o.remove("server")).unwrap_or(Value::Null);
     let i = |k: &str, d: i64| sv.get(k).and_then(config::int_of).unwrap_or(d);
     ServerCfg {
-        port: i("port", 8741).clamp(0, 65535) as u16,
-        port_retry: i("port_retry", 5).clamp(1, 1000) as u16,
         idle_exit_minutes: i("idle_exit_minutes", 720),
         open_browser: sv.get("open_browser").is_none_or(|v| truthy(Some(v))),
     }

@@ -119,6 +119,21 @@ pub fn share_lock(share: &Path, enabled: bool, stale_minutes: i64) -> Result<Hel
     acquire(&path, &payload, reclaim, "共有ロック")
 }
 
+/// この PC の pid が配布の途中で終わった（強制終了）とき、共有フォルダに残る書きかけの一時ファイルと印を片付ける。
+/// 印が無い・ほかの PC やほかのプロセスのものなら、何もしない（番号だけでは、ほかの PC の一時ファイルと区別できない）
+pub fn clear_share_of(share: &Path, pid: u32) {
+    let lock = share.join(SHARE_LOCK);
+    let mine = read_lock(&lock).is_some_and(|v| pid_of(&v) == pid && v["host"] == sys::raw_host().as_str());
+    if !mine {
+        return;
+    }
+    let tail = format!(".tmp-{pid}");
+    for e in std::fs::read_dir(share).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&tail)) {
+        let _ = std::fs::remove_file(e.path());
+    }
+    let _ = std::fs::remove_file(lock);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +174,23 @@ mod tests {
             put(alive);
             assert!(local_lock(&d, "app.lock").is_err());
         }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn 自分が残した書きかけだけを片付ける() {
+        let d = dir("d");
+        for n in ["A.sqlite3", "A.sqlite3.tmp-77", "B.csv.tmp-78"] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        let left = || { let mut v: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); v.sort(); v };
+        clear_share_of(&d, 77);
+        std::fs::write(d.join(SHARE_LOCK), json!({"host": "ほかの PC", "pid": 77}).to_string()).unwrap();
+        clear_share_of(&d, 77);
+        assert_eq!(left().len(), 4);
+        std::fs::write(d.join(SHARE_LOCK), json!({"host": sys::raw_host(), "pid": 77}).to_string()).unwrap();
+        clear_share_of(&d, 77);
+        assert_eq!(left(), ["A.sqlite3", "B.csv.tmp-78"]);
         std::fs::remove_dir_all(d).unwrap();
     }
 
