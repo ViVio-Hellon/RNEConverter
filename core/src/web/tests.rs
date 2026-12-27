@@ -267,6 +267,12 @@ fn 強制終了で作りかけを完成品にしない() {
     t.wait_done();
     let before: Vec<_> = names().iter().map(|n| (n.clone(), read(&b.share.join(n)))).collect();
     assert_eq!(before.len(), 6);
+    let rows = |p: &std::path::Path| {
+        let q = crate::store::parquet_check::read_parquet(p).unwrap();
+        format!("{:?}", q.columns)
+    };
+    let good = rows(&b.share.join("A.parquet"));
+    assert!(good.len() > 100);
     for ms in [0, 20, 60, 150] {
         t.post("/api/run", &json!({}));
         std::thread::sleep(Duration::from_millis(ms));
@@ -277,8 +283,11 @@ fn 強制終了で作りかけを完成品にしない() {
             if n.ends_with(".sqlite3") {
                 let c = rusqlite::Connection::open(&p).unwrap();
                 assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+            } else if n.ends_with(".parquet") {
+                // 生成のたびに変わる情報（時刻など）が入るので、長さではなく、最後まで読めて中身が同じことを見る
+                assert_eq!(rows(&p), good, "{n}");
             } else {
-                assert_eq!(read(&p).len(), before.iter().find(|x| x.0 == n).unwrap().1.len(), "{n}");
+                assert_eq!(&read(&p), &before.iter().find(|x| x.0 == n).unwrap().1, "{n}");
             }
         }
         t.wait_done();
