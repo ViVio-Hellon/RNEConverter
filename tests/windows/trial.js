@@ -40,14 +40,19 @@ function makeReal() {
 const realExe = path.join(TOOL, "RNEConverter.exe"), exe = path.join(ZIP, "RNEConverter.exe");
 const run = (file, args) => spawnSync(file, args, { env: base, encoding: "utf8", timeout: 90000 });
 
-let port = 9333;
+/* 窓の中の画面につなぐ口。管理者で動く Actions では環境変数が効かないので、同じ値をポリシーにも書いておく（windows.yml） */
+const port = 9333;
 /* 「試しに起動.bat」をダブルクリックしたのと同じ。窓の中の画面を返す */
 async function open(home = TRIAL) {
-  port++;
+  await until(async () => { try { await fetch(`http://127.0.0.1:${port}/json/version`); return false; } catch { return true; } });   // 前の窓の分が片付くまで
   const env = { ...base, RNE_CONVERTER_HOME: home.replace(/_trial$/, ""), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` };
   const r = spawnSync("cmd.exe", ["/d", "/c", BAT, "nopause"], { env, cwd: TMP, encoding: "utf8", timeout: 30000 });
   const up = await until(async () => { try { return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok; } catch { return false; } }, 60);
-  if (!up) throw new Error(`窓が開かない bat=${r.status} ${r.stdout}`);
+  if (!up) {
+    const logs = path.join(home, "logs/rneconverter");
+    throw new Error([`窓の中の画面につながらない bat=${r.status} ${r.stdout}`, ps("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'RNEConverter|msedgewebview2' } | ForEach-Object { $_.Name + ' ' + $_.CommandLine } | Select-Object -First 4"),
+      ...(fs.existsSync(logs) ? fs.readdirSync(logs).map((f) => fs.readFileSync(path.join(logs, f), "utf8").slice(-1500)) : ["ログが無い"])].join("\n"));
+  }
   const b = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   const page = await until(() => b.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("app.localhost")));
   await page.waitForSelector("#items input", { timeout: 30000 });

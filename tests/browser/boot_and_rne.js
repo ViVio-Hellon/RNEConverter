@@ -29,7 +29,7 @@ const until = async (f, ms = 15000) => { for (const t = Date.now(); Date.now() -
 
   // ---- 1. exe が空いた番号で待ち受け、ブラウザを 1 回だけ開く。準備が終わるまでは待機画面 ----
   const t0 = Date.now();
-  launch({ args: ["--browser"], env: { ...env, RNE_TEST_BOOT_MS: "2500" } });   // 準備をわざと長くする（デバッグ版だけ）
+  launch({ args: ["--browser"], env: { ...env, RNE_TEST_BOOT_MS: "8000" } });   // 準備をわざと長くする（デバッグ版だけ）
   const first = await until(() => opened()[0]);
   check("exe がブラウザで開く場所は 127.0.0.1 の空いた番号の入口", /^http:\/\/127\.0\.0\.1:\d+\/$/.test(first || ""), String(first));
   const L = await ctx.newPage();

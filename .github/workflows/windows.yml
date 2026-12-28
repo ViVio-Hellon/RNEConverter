@@ -149,6 +149,12 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw '欠けたファイルに気付かない' }
           exit 0
       - run: npm install --prefix .. --no-save playwright-core
+      - name: 窓の中の画面につなげるようにする（試験の機械だけ）
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $k -Force | Out-Null
+          New-ItemProperty $k -Name RNEConverter.exe -Value '--remote-debugging-port=9333' -Force | Out-Null
       - name: 試しに起動して、画面のボタンを押す
         run: node tests/windows/trial.js trial
 

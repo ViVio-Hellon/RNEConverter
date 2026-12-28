@@ -643,7 +643,7 @@ fn api_get(app: &Arc<App>, req: &Request) -> Result<Response> {
         "/api/picks" => {
             let saved = config_store::load_picks(&app.paths);
             // 前の版で使っていたのに、選択がまだ移っていない（ブラウザ版は前のポートの記憶を読めない）
-            let used = app.paths.runtime.join("last_run.json").exists() || config_store::user_settings_path(&app.paths).exists();
+            let used = !trial::is_trial(&app.paths) && (app.paths.runtime.join("last_run.json").exists() || config_store::user_settings_path(&app.paths).exists());
             (200, json!({"unpicked": saved, "used_before": used}))
         }
         "/api/check" => (200, json!({"checks": checks::run_checks(&config::load(&app.paths))})),
