@@ -134,22 +134,21 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     await p.evaluate(() => { window.__rneCloseRequested = undefined; });
     await p.click("#btn-run"); await p.waitForFunction(() => document.querySelector("#btn-run").disabled);
     cross(w.pid);
-    /* exe が出す確かめの窓のボタンを、マウスで押す */
+    /* exe が出す確かめの窓のボタンを、マウスで押す。ほかの窓の後ろに隠れていれば押さずに失敗する */
     const press = (name) => ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-      Add-Type -Name M -Namespace X -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.UIntPtr e); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
-      [void][X.M]::SetProcessDPIAware()
-      $A=[Windows.Automation.AutomationElement]; $T=[Windows.Automation.TreeScope]
-      $mine=New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${w.pid})
-      foreach($i in 1..20){
-        foreach($win in $A::RootElement.FindAll($T::Children,$mine)){
-          if($win.Current.ClassName -ne '#32770'){ continue }
-          foreach($e in $win.FindAll($T::Descendants,[Windows.Automation.Condition]::TrueCondition)){
-            if($e.Current.Name -eq '${name}'){
-              Start-Sleep -Milliseconds 700; $r=$e.Current.BoundingRectangle
-              [void][X.M]::SetCursorPos([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)); Start-Sleep -Milliseconds 100
-              [X.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [X.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); 'pressed'; exit } } }
-        Start-Sleep -Milliseconds 300 }`);
-    check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", press("中断して終了する") === "pressed" && !!(await until(() => !alive(w.pid), 30)));
+      Add-Type -Name M -Namespace X -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c,string n); public struct P { public int x,y; } [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(P p); [DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.UIntPtr e);'
+      $h=[IntPtr]::Zero; foreach($i in 1..40){ $h=[X.M]::FindWindowW('#32770','RNE Converter'); if($h -ne [IntPtr]::Zero){ break }; Start-Sleep -Milliseconds 200 }
+      if($h -eq [IntPtr]::Zero){ 'no dialog'; exit }
+      Start-Sleep -Milliseconds 700
+      $A=[Windows.Automation.AutomationElement]
+      $e=$A::FromHandle($h).FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition($A::NameProperty,'${name}')))
+      $r=$e.Current.BoundingRectangle; $q=New-Object X.M+P; $q.x=[int]($r.X+$r.Width/2); $q.y=[int]($r.Y+$r.Height/2)
+      if([X.M]::GetAncestor([X.M]::WindowFromPoint($q),2) -ne $h){ 'hidden'; exit }
+      [void][X.M]::SetCursorPos($q.x,$q.y); Start-Sleep -Milliseconds 100
+      [X.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [X.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); 'pressed'`);
+    const pressed = press("中断して終了する");
+    check("その確かめの窓が、手前に見えている", pressed === "pressed", pressed);
+    check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", !!(await until(() => !alive(w.pid), 30)));
     check("中断しても作りかけが残らない", made() === "SIKAHIKI.sqlite3,SIKALOT.sqlite3" && rows(path.join(TRIAL, "output/SIKALOT.sqlite3"), "試しの表").length > 1000, made());
     if (alive(w.pid)) throw new Error("窓が終わっていない");
 
