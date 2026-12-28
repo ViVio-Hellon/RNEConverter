@@ -141,9 +141,12 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
         $mine=New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${w.pid})
         foreach($i in 1..20){
           $seen=@()
-          foreach($win in $A::RootElement.FindAll($T::Children,$mine)){ foreach($e in $win.FindAll($T::Descendants,[Windows.Automation.Condition]::TrueCondition)){
-            $seen+=$e.Current.ClassName+':'+$e.Current.Name
-            if($e.Current.Name -eq '${name}'){ $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit } } }
+          foreach($win in $A::RootElement.FindAll($T::Children,$mine)){
+            $seen+='['+$win.Current.ClassName+':'+$win.Current.Name+']'
+            foreach($e in $win.FindAll($T::Descendants,[Windows.Automation.Condition]::TrueCondition)){
+              if($e.Current.FrameworkId -eq 'Chrome'){ continue }
+              $seen+=$e.Current.ClassName+':'+$e.Current.Name
+              if($e.Current.Name -eq '${name}'){ $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit } } }
           Start-Sleep -Milliseconds 300 }
         $seen -join ' | '`], { encoding: "utf8", timeout: 60000 });
       const out = r.stdout.trim(); if (out !== "pressed") console.log("     押せない:", out.slice(0, 1500), r.stderr.slice(0, 800));
@@ -152,6 +155,7 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", press("中断して終了する") === "pressed" && !!(await until(() => !alive(w.pid), 30)));
     check("中断しても作りかけが残らない", made() === "SIKAHIKI.sqlite3,SIKALOT.sqlite3" && rows(path.join(TRIAL, "output/SIKALOT.sqlite3"), "試しの表").length > 1000, made());
     if (alive(w.pid)) {
+      console.log("     窓:", ps(`Add-Type -Name W -Namespace X -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h,System.Text.StringBuilder s,int n); [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassNameW(System.IntPtr h,System.Text.StringBuilder s,int n); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h,out uint p); public delegate bool P(System.IntPtr h,System.IntPtr l); [DllImport("user32.dll")] public static extern bool EnumWindows(P f,System.IntPtr l);'; [X.W]::EnumWindows({param($h,$l) $q=0; [void][X.W]::GetWindowThreadProcessId($h,[ref]$q); if($q -eq ${w.pid}){ $a=New-Object Text.StringBuilder 200; $b=New-Object Text.StringBuilder 200; [void][X.W]::GetWindowTextW($h,$a,200); [void][X.W]::GetClassNameW($h,$b,200); Write-Output "$b / $a / $([X.W]::IsWindowVisible($h))" | Out-Host }; $true},[IntPtr]::Zero) | Out-Null`));
       console.log("     今:", ps("Get-Date -Format HH:mm:ss.fff"), "もう一度:", press("無い名前"));
       console.log(await Promise.race([p.evaluate(() => document.querySelector("#tab-run") && document.querySelector("#btn-run").disabled + " " + document.querySelector("#result").textContent).catch(String), sleep(3000).then(() => "画面が答えない")]));
     }
