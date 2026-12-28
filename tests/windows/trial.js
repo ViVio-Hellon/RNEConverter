@@ -135,9 +135,23 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     await p.evaluate(() => { window.__rneCloseRequested = undefined; });
     await p.click("#btn-run"); await p.waitForFunction(() => document.querySelector("#btn-run").disabled);
     cross(w.pid);
-    const press = (name) => ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $A=[Windows.Automation.AutomationElement]; $c=New-Object Windows.Automation.AndCondition((New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${w.pid})),(New-Object Windows.Automation.PropertyCondition($A::NameProperty,'${name}'))); foreach($i in 1..20){ $e=$A::RootElement.FindFirst('Descendants',$c); if($e){ $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; break }; Start-Sleep -Milliseconds 300 }`);
+    const press = (name) => {
+      const r = spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $A=[Windows.Automation.AutomationElement]; $T=[Windows.Automation.TreeScope]
+        $mine=New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${w.pid})
+        foreach($i in 1..20){
+          $seen=@()
+          foreach($win in $A::RootElement.FindAll($T::Children,$mine)){ foreach($e in $win.FindAll($T::Descendants,[Windows.Automation.Condition]::TrueCondition)){
+            $seen+=$e.Current.ClassName+':'+$e.Current.Name
+            if($e.Current.Name -eq '${name}'){ $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit } } }
+          Start-Sleep -Milliseconds 300 }
+        $seen -join ' | '`], { encoding: "utf8", timeout: 60000 });
+      const out = r.stdout.trim(); if (out !== "pressed") console.log("     押せない:", out.slice(0, 1500), r.stderr.slice(0, 800));
+      return out;
+    };
     check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", press("中断して終了する") === "pressed" && !!(await until(() => !alive(w.pid), 30)));
     check("中断しても作りかけが残らない", made() === "SIKAHIKI.sqlite3,SIKALOT.sqlite3" && rows(path.join(TRIAL, "output/SIKALOT.sqlite3"), "試しの表").length > 1000, made());
+    if (alive(w.pid)) throw new Error("窓が終わっていない\n" + fs.readdirSync(path.join(TRIAL, "logs/rneconverter")).filter((f) => f.endsWith(".log")).map((f) => fs.readFileSync(path.join(TRIAL, "logs/rneconverter", f), "utf8").slice(-1200)).join("\n"));
 
     // ---- 5. 開き直し ----
     w = await open(); p = w.page;
