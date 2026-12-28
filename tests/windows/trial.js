@@ -121,7 +121,6 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
 
     // ---- 4. 窓の × ----
     await p.click("#tab-settings"); await p.fill('[data-k="output.table_name"]', "保存しない");
-    console.log("     未保存の表示:", (await p.textContent("#save-state").catch(() => "")), await p.evaluate(() => typeof window.__rneCloseRequested));
     check("画面の確認は、答えを待つ本物の確認", await p.evaluate(() => /native code/.test(String(window.confirm))));
     p.answer(false); cross(w.pid);
     check("未保存で × を押すと訊く。やめれば閉じない", !!(await until(() => p.asked.some((m) => m.includes("保存していない")))) && (await sleep(2500), alive(w.pid)), p.asked.join(" / "));
@@ -134,32 +133,25 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     // 画面が答えない時は、exe が自分で訊く
     await p.evaluate(() => { window.__rneCloseRequested = undefined; });
     await p.click("#btn-run"); await p.waitForFunction(() => document.querySelector("#btn-run").disabled);
-    console.log("     ×:", ps("Get-Date -Format HH:mm:ss.fff"), cross(w.pid));
-    const press = (name) => {
-      const r = spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-        $A=[Windows.Automation.AutomationElement]; $T=[Windows.Automation.TreeScope]
-        $mine=New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${w.pid})
-        foreach($i in 1..20){
-          $seen=@()
-          foreach($win in $A::RootElement.FindAll($T::Children,$mine)){
-            $seen+='['+$win.Current.ClassName+':'+$win.Current.Name+']'
-            foreach($e in $win.FindAll($T::Descendants,[Windows.Automation.Condition]::TrueCondition)){
-              if($e.Current.FrameworkId -eq 'Chrome'){ continue }
-              $seen+=$e.Current.ClassName+':'+$e.Current.Name
-              if($e.Current.Name -eq '${name}'){ $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit } } }
-          Start-Sleep -Milliseconds 300 }
-        $seen -join ' | '`], { encoding: "utf8", timeout: 60000 });
-      const out = r.stdout.trim(); if (out !== "pressed") console.log("     押せない:", out.slice(0, 1500), r.stderr.slice(0, 800));
-      return out;
-    };
+    cross(w.pid);
+    /* exe が出す確かめの窓のボタンを、マウスで押す */
+    const press = (name) => ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+      Add-Type -Name M -Namespace X -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.UIntPtr e); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+      [void][X.M]::SetProcessDPIAware()
+      $A=[Windows.Automation.AutomationElement]; $T=[Windows.Automation.TreeScope]
+      $mine=New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${w.pid})
+      foreach($i in 1..20){
+        foreach($win in $A::RootElement.FindAll($T::Children,$mine)){
+          if($win.Current.ClassName -ne '#32770'){ continue }
+          foreach($e in $win.FindAll($T::Descendants,[Windows.Automation.Condition]::TrueCondition)){
+            if($e.Current.Name -eq '${name}'){
+              Start-Sleep -Milliseconds 700; $r=$e.Current.BoundingRectangle
+              [void][X.M]::SetCursorPos([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)); Start-Sleep -Milliseconds 100
+              [X.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [X.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); 'pressed'; exit } } }
+        Start-Sleep -Milliseconds 300 }`);
     check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", press("中断して終了する") === "pressed" && !!(await until(() => !alive(w.pid), 30)));
     check("中断しても作りかけが残らない", made() === "SIKAHIKI.sqlite3,SIKALOT.sqlite3" && rows(path.join(TRIAL, "output/SIKALOT.sqlite3"), "試しの表").length > 1000, made());
-    if (alive(w.pid)) {
-      console.log("     窓:", ps(`Add-Type -Name W -Namespace X -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h,System.Text.StringBuilder s,int n); [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassNameW(System.IntPtr h,System.Text.StringBuilder s,int n); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h,out uint p); public delegate bool P(System.IntPtr h,System.IntPtr l); [DllImport("user32.dll")] public static extern bool EnumWindows(P f,System.IntPtr l);'; [X.W]::EnumWindows({param($h,$l) $q=0; [void][X.W]::GetWindowThreadProcessId($h,[ref]$q); if($q -eq ${w.pid}){ $a=New-Object Text.StringBuilder 200; $b=New-Object Text.StringBuilder 200; [void][X.W]::GetWindowTextW($h,$a,200); [void][X.W]::GetClassNameW($h,$b,200); Write-Output "$b / $a / $([X.W]::IsWindowVisible($h))" | Out-Host }; $true},[IntPtr]::Zero) | Out-Null`));
-      console.log("     今:", ps("Get-Date -Format HH:mm:ss.fff"), "もう一度:", press("無い名前"));
-      console.log(await Promise.race([p.evaluate(() => document.querySelector("#tab-run") && document.querySelector("#btn-run").disabled + " " + document.querySelector("#result").textContent).catch(String), sleep(3000).then(() => "画面が答えない")]));
-    }
-    if (alive(w.pid)) throw new Error("窓が終わっていない\n" + fs.readdirSync(path.join(TRIAL, "logs/rneconverter")).filter((f) => f.endsWith(".log")).map((f) => fs.readFileSync(path.join(TRIAL, "logs/rneconverter", f), "utf8").split(/\r?\n/).filter((l) => !l.includes("[progress]")).slice(-45).join("\n")).join("\n"));
+    if (alive(w.pid)) throw new Error("窓が終わっていない");
 
     // ---- 5. 開き直し ----
     w = await open(); p = w.page;
