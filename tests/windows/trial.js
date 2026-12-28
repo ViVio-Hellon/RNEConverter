@@ -15,7 +15,7 @@ const until = async (f, sec = 20) => { for (const t = Date.now(); Date.now() - t
 const json = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 const put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
 const tree = (d) => fs.readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const f = path.join(e.parentPath || e.path, e.name); return f + " " + crypto.createHash("sha1").update(fs.readFileSync(f)).digest("hex"); }).sort().join("\n");
-const ps = (s) => spawnSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + s], { encoding: "utf8", timeout: 60000 }).stdout.trim();
+const ps = (t) => { const r = spawnSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + t], { encoding: "utf8", timeout: 60000 }); if (r.stderr) console.log("     PowerShell:", r.stderr.slice(0, 800)); return r.stdout.trim(); };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const rows = (f, table = "仕掛") => { const db = new DatabaseSync(f, { readOnly: true }); try { return JSON.stringify(db.prepare(`SELECT * FROM "${table}"`).all()); } finally { db.close(); } };
 
@@ -135,16 +135,16 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     await p.click("#btn-run"); await p.waitForFunction(() => document.querySelector("#btn-run").disabled);
     cross(w.pid);
     /* exe が出す確かめの窓のボタンを、マウスで押す。ほかの窓の後ろに隠れていれば押さずに失敗する */
-    const press = (name) => ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-      Add-Type -Name M -Namespace X -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c,string n); public struct P { public int x,y; } [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(P p); [DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.UIntPtr e);'
+    const press = (name) => ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
+      Add-Type -Name M -Namespace X -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c,string n); [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(System.Drawing.Point p); [DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.UIntPtr e);' -ReferencedAssemblies System.Drawing
       $h=[IntPtr]::Zero; foreach($i in 1..40){ $h=[X.M]::FindWindowW('#32770','RNE Converter'); if($h -ne [IntPtr]::Zero){ break }; Start-Sleep -Milliseconds 200 }
       if($h -eq [IntPtr]::Zero){ 'no dialog'; exit }
       Start-Sleep -Milliseconds 700
       $A=[Windows.Automation.AutomationElement]
       $e=$A::FromHandle($h).FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition($A::NameProperty,'${name}')))
-      $r=$e.Current.BoundingRectangle; $q=New-Object X.M+P; $q.x=[int]($r.X+$r.Width/2); $q.y=[int]($r.Y+$r.Height/2)
+      $r=$e.Current.BoundingRectangle; $q=New-Object Drawing.Point ([int]($r.X+$r.Width/2)),([int]($r.Y+$r.Height/2))
       if([X.M]::GetAncestor([X.M]::WindowFromPoint($q),2) -ne $h){ 'hidden'; exit }
-      [void][X.M]::SetCursorPos($q.x,$q.y); Start-Sleep -Milliseconds 100
+      [void][X.M]::SetCursorPos($q.X,$q.Y); Start-Sleep -Milliseconds 100
       [X.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [X.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); 'pressed'`);
     const pressed = press("中断して終了する");
     check("その確かめの窓が、手前に見えている", pressed === "pressed", pressed);
