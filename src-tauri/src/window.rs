@@ -23,7 +23,7 @@ use rneconverter_core::web::{self, App, Mode};
 use rneconverter_core::{buildinfo, control, logsetup, trial};
 use tauri::http;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
 
 use crate::{pages, TITLE};
 
@@ -110,16 +110,20 @@ fn confirm_close(handle: AppHandle, app: Arc<App>) {
     if CONFIRMING.swap(true, SeqCst) {
         return;
     }
-    let quit = !app.state.running()
-        || chose_quit(
-            &handle
-                .dialog()
-                .message("実行中です。中断して終了しますか？")
-                .title(TITLE)
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(QUIT_YES.into(), QUIT_NO.into()))
-                .blocking_show_with_result(),
-        );
+    let quit = !app.state.running() || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = handle.run_on_main_thread(move || {
+            let _ = tx.send(
+                AsyncMessageDialog::new()
+                    .set_description("実行中です。中断して終了しますか？")
+                    .set_title(TITLE)
+                    .set_level(MessageLevel::Warning)
+                    .set_buttons(MessageButtons::OkCancelCustom(QUIT_YES.into(), QUIT_NO.into()))
+                    .show(),
+            );
+        });
+        rx.recv().is_ok_and(|answer| chose_quit(&tauri::async_runtime::block_on(answer)))
+    };
     if quit {
         app.request_shutdown("窓を閉じた");
     }
@@ -207,7 +211,6 @@ pub fn run(paths: AppPaths) -> i32 {
         }));
     }
     let built = builder
-        .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(SCHEME, move |_ctx, request, responder| {
             let app = for_page.clone();
             // 要求ごとに別のスレッドで答える（画面は 1 秒ごとの状態・操作・静的ファイルを同時に出す）

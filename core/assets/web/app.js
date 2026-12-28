@@ -882,8 +882,8 @@
   if (DESKTOP) {
     // 窓の × が押された（exe から呼ばれる）。受け取ったことを先に返し、画面で確認する
     window.__rneCloseRequested = () => {
-      try { window.__TAURI__.core.invoke("close_ack"); } catch (_) { /* 返せなければ exe が自分で確かめる */ }
-      shutdownFlow();
+      // 返事が届いてから訊く（確認の窓を出すと画面が止まり、返事が届かないことがある）。届かなければ exe が自分で確かめる
+      window.__TAURI__.core.invoke("close_ack").then(shutdownFlow, () => {});
     };
   }
 

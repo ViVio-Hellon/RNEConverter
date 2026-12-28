@@ -23,6 +23,7 @@ log = "0.4"
 rneconverter-core = { path = "../core" }
 serde_json = "1"
 tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
+# 確かめの窓。tauri-plugin-dialog は使わない（画面の window.confirm を、答えを待たずに「はい」と読める形に差し替えるため）
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6", "gtk3"] }
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }

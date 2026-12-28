@@ -17,7 +17,7 @@ const put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.w
 const tree = (d) => fs.readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const f = path.join(e.parentPath || e.path, e.name); return f + " " + crypto.createHash("sha1").update(fs.readFileSync(f)).digest("hex"); }).sort().join("\n");
 const ps = (s) => spawnSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + s], { encoding: "utf8", timeout: 60000 }).stdout.trim();
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const rows = (f, table = "仕掛") => { const db = new DatabaseSync(f, { readOnly: true }); const r = JSON.stringify(db.prepare(`SELECT * FROM "${table}"`).all()); db.close(); return r; };
+const rows = (f, table = "仕掛") => { const db = new DatabaseSync(f, { readOnly: true }); try { return JSON.stringify(db.prepare(`SELECT * FROM "${table}"`).all()); } finally { db.close(); } };
 
 /* zip を日本語と空白のあるフォルダに展開した形 */
 const ZIP = path.join(TMP, "お試し 用"), BAT = path.join(ZIP, "試しに起動.bat");
@@ -122,6 +122,7 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     // ---- 4. 窓の × ----
     await p.click("#tab-settings"); await p.fill('[data-k="output.table_name"]', "保存しない");
     console.log("     未保存の表示:", (await p.textContent("#save-state").catch(() => "")), await p.evaluate(() => typeof window.__rneCloseRequested));
+    check("画面の確認は、答えを待つ本物の確認", await p.evaluate(() => /native code/.test(String(window.confirm))));
     p.answer(false); cross(w.pid);
     check("未保存で × を押すと訊く。やめれば閉じない", !!(await until(() => p.asked.some((m) => m.includes("保存していない")))) && (await sleep(2500), alive(w.pid)), p.asked.join(" / "));
     await p.fill('[data-k="output.table_name"]', "試しの表");
@@ -149,7 +150,7 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
   } catch (e) {
     check("最後まで動く", false, e.stack);
     const d = path.join(TRIAL, "logs/rneconverter");
-    if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) console.log(f + "\n" + fs.readFileSync(path.join(d, f), "utf8").slice(-1800));
+    if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith(".log")) console.log(f + "\n" + fs.readFileSync(path.join(d, f), "utf8").slice(-1800));
   } finally {
     for (const pid of [w && w.pid, real && real.pid]) if (pid && alive(pid)) try { process.kill(pid); } catch { /* 済み */ }
   }
