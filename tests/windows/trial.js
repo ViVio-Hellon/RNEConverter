@@ -28,12 +28,12 @@ for (const e of fs.readdirSync(process.argv[2], { recursive: true, withFileTypes
 const HOME = path.join(TMP, "home", "RNEConverter"), TRIAL = HOME + "_trial", SHARE = path.join(TMP, "本番の共有"), TOOL = path.join(TMP, "本番のツール");
 const base = { ...process.env, RNE_CONVERTER_HOME: HOME };
 
-/* 本番の形: 大きめの表 3 つ */
+/* 本番の形: 大きめの表 3 つ。SIKALOT は、変換中に × を押す間が取れるだけの大きさ */
 const [head, ...body] = fs.readFileSync(path.join(ROOT, "core/tests/fixtures/SAMPLE.tsv"), "utf8").split(/\r?\n/).filter(Boolean);
-const big = head + "\n" + Array.from({ length: 60000 }, (_, i) => body[i % body.length]).join("\n") + "\n";
+const big = (len) => head + "\n" + Array.from({ length: len }, (_, i) => body[i % body.length]).join("\n") + "\n";
 function makeReal() {
   for (const f of ["RNEConverter.exe", "stop.bat", "config/settings.json", "config/rne_list.json", "config/backup_list.json"]) { const to = path.join(TOOL, f); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(path.join(ZIP, f), to); }
-  for (const x of ["SIKAHIKINOW", "SIKALOTNOW", "SIKAODRNOW"]) { put(path.join(TOOL, "rne", x + ".RNE"), "x"); put(path.join(TOOL, "rne", x + ".tsv"), big); }
+  for (const x of ["SIKAHIKINOW", "SIKALOTNOW", "SIKAODRNOW"]) { put(path.join(TOOL, "rne", x + ".RNE"), "x"); put(path.join(TOOL, "rne", x + ".tsv"), big(x === "SIKALOTNOW" ? 400000 : 60000)); }
   fs.mkdirSync(SHARE);
   put(path.join(HOME, "config/settings.json"), JSON.stringify({ extract: { mode: "tsv_dir" }, output: { save_dir: SHARE }, server: { open_browser: false } }));
 }
@@ -134,7 +134,7 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     // 画面が答えない時は、exe が自分で訊く
     await p.evaluate(() => { window.__rneCloseRequested = undefined; });
     await p.click("#btn-run"); await p.waitForFunction(() => document.querySelector("#btn-run").disabled);
-    cross(w.pid);
+    console.log("     ×:", ps("Get-Date -Format HH:mm:ss.fff"), cross(w.pid));
     const press = (name) => {
       const r = spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $A=[Windows.Automation.AutomationElement]; $T=[Windows.Automation.TreeScope]
@@ -151,7 +151,11 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     };
     check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", press("中断して終了する") === "pressed" && !!(await until(() => !alive(w.pid), 30)));
     check("中断しても作りかけが残らない", made() === "SIKAHIKI.sqlite3,SIKALOT.sqlite3" && rows(path.join(TRIAL, "output/SIKALOT.sqlite3"), "試しの表").length > 1000, made());
-    if (alive(w.pid)) throw new Error("窓が終わっていない\n" + fs.readdirSync(path.join(TRIAL, "logs/rneconverter")).filter((f) => f.endsWith(".log")).map((f) => fs.readFileSync(path.join(TRIAL, "logs/rneconverter", f), "utf8").slice(-1200)).join("\n"));
+    if (alive(w.pid)) {
+      console.log("     今:", ps("Get-Date -Format HH:mm:ss.fff"), "もう一度:", press("無い名前"));
+      console.log(await Promise.race([p.evaluate(() => document.querySelector("#tab-run") && document.querySelector("#btn-run").disabled + " " + document.querySelector("#result").textContent).catch(String), sleep(3000).then(() => "画面が答えない")]));
+    }
+    if (alive(w.pid)) throw new Error("窓が終わっていない\n" + fs.readdirSync(path.join(TRIAL, "logs/rneconverter")).filter((f) => f.endsWith(".log")).map((f) => fs.readFileSync(path.join(TRIAL, "logs/rneconverter", f), "utf8").split(/\r?\n/).filter((l) => !l.includes("[progress]")).slice(-45).join("\n")).join("\n"));
 
     // ---- 5. 開き直し ----
     w = await open(); p = w.page;
