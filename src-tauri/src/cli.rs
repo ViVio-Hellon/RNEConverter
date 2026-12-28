@@ -13,6 +13,7 @@ RNEConverter.exe … RNE → SQLite 変換
   --status [--text]         動いているかを 1 行で答える（0 = 使える / 2 = 準備中 / 1 = 動いていない）
   --stop [--force]          起動中の画面（窓・ブラウザ版）を終了させる。変換中・未保存なら止めない（--force は中断する）
                             （0 = 止めた / 3 = 止めなかった / 1 = 応答しない・失敗）
+  --trial                   試す。本番の設定の写しで動かし、本番の設定と共有フォルダには書かない（ほかの引数と組み合わせられる）
   --launcher-protocol 1     ランチャーから起動した（標準出力に通知を書き、ブラウザもエラーの窓も自分では出さない）
   --run                     画面を出さずにすぐ実行する（コンソール）
   --ui                      すぐ実行し、進捗だけを小さな窓で表示する
@@ -52,6 +53,8 @@ pub struct Args {
     pub ask: bool,
     /// ランチャー管理下
     pub launcher: bool,
+    /// 本番の設定の写しで動かす（「試しに起動.bat」）
+    pub trial: bool,
     /// 待ち受けるポート（試験用だけ。ふだんは OS が選ぶ）
     pub port: Option<u16>,
     pub only: Vec<String>,
@@ -74,7 +77,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 vals.push((name, v));
             }
             "--web" | "--browser" | "--no-browser" | "--status" | "--text" | "--stop" | "--force" | "--ask" | "--run" | "--ui" | "--gui" | "--check-config" | "--wait-screen" | "--to-sqlite"
-            | "--empty-as-null" | "--version" | "--help" | "-h"
+            | "--empty-as-null" | "--version" | "--help" | "-h" | "--trial"
                 if inline.is_none() =>
             {
                 on.push(name)
@@ -129,7 +132,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         (has("--no-browser"), Action::Web),
     ];
     let action = action.iter().find(|a| a.0).map_or(Action::Window, |a| a.1);
-    Ok(Args { action, no_browser: has("--no-browser"), text: has("--text"), force: has("--force"), ask: has("--ask"), launcher, port, only, mode, import })
+    Ok(Args { action, no_browser: has("--no-browser"), text: has("--text"), force: has("--force"), ask: has("--ask"), launcher, trial: has("--trial"), port, only, mode, import })
 }
 
 #[cfg(test)]
@@ -153,6 +156,7 @@ mod tests {
         let a = p("--browser --launcher-protocol 1 --port 8").unwrap();
         assert!(a.action == Action::Web && a.launcher && a.port == Some(8));
         assert!(p("--launcher-protocol 1").unwrap().action == Action::Window && p("--web --wait-screen").unwrap().action == Action::Web);
+        assert!(p("--trial").unwrap().trial && p("--trial").unwrap().action == Action::Window && !p("").unwrap().trial);
         assert!(p("--stop --force").unwrap().force && p("--stop --ask").unwrap().ask && !p("--stop").unwrap().force);
         for s in ["--launcher-protocol 2", "--port x", "--nai", "--only", "--extract-mode x", "--run=1", "--to-sqlite --out x", "--to-sqlite --tsv a", "--to-sqlite --tsv a --out b --override c"] {
             assert!(p(s).is_err(), "{s}");

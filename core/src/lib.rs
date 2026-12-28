@@ -21,6 +21,7 @@ pub mod runlog;
 pub mod store;
 pub mod sys;
 pub mod transform;
+pub mod trial;
 pub mod web;
 pub mod winapi;
 

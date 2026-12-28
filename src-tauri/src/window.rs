@@ -20,7 +20,7 @@ use rneconverter_core::progress::{ConsoleReporter, Reporter};
 use rneconverter_core::pyfmt::dumps;
 use rneconverter_core::web::state::{JobState, WebReporter};
 use rneconverter_core::web::{self, App, Mode};
-use rneconverter_core::{buildinfo, control, logsetup};
+use rneconverter_core::{buildinfo, control, logsetup, trial};
 use tauri::http;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -190,15 +190,23 @@ pub fn run(paths: AppPaths) -> i32 {
     let app = App::new(paths, Mode::Desktop, 0.0, buildinfo::current());
     let (for_page, for_close, for_setup, for_exit) = (app.clone(), app.clone(), app.clone(), app.clone());
 
-    let built = tauri::Builder::<Wry>::default()
+    let is_trial = trial::is_trial(&app.paths);
+    let mut ctx: tauri::Context<Wry> = tauri::generate_context!();
+    let mut builder = tauri::Builder::<Wry>::default();
+    if is_trial {
+        // 本番の窓とは別のアプリにする（本番の窓が前に出て終わったり、画面の記憶が混ざったりしないように）
+        ctx.config_mut().identifier.push_str(".trial");
+    } else {
         // 2 つ目を開こうとしたら、開いている窓を前に出すだけ
-        .plugin(tauri_plugin_single_instance::init(|h, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|h, _args, _cwd| {
             if let Some(w) = h.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-        }))
+        }));
+    }
+    let built = builder
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(SCHEME, move |_ctx, request, responder| {
             let app = for_page.clone();
@@ -233,7 +241,7 @@ pub fn run(paths: AppPaths) -> i32 {
                 log::info!(target: LOG, "デスクトップ版の画面を開始しました（ポートは使いません。pid={}）", std::process::id());
             }
             let made = WebviewWindowBuilder::new(t, "main", WebviewUrl::External(app_url("/")))
-                .title(TITLE)
+                .title(if is_trial { format!("{TITLE}（試し）") } else { TITLE.into() })
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(900.0, 600.0)
                 .center()
@@ -247,7 +255,7 @@ pub fn run(paths: AppPaths) -> i32 {
             }
             Ok(())
         })
-        .build(tauri::generate_context!());
+        .build(ctx);
     let built = match built {
         Ok(b) => b,
         Err(e) => return cannot_open(&for_error, &e.to_string()),

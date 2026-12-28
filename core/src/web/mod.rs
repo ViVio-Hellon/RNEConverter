@@ -36,7 +36,7 @@ use crate::paths::AppPaths;
 use crate::progress::{ConsoleReporter, Reporter};
 use crate::pyfmt::{dumps, iso_now, now, truthy};
 use crate::runlog::RunRecorder;
-use crate::{buildinfo, config_store};
+use crate::{buildinfo, config_store, trial};
 use state::{JobState, LogBuffer, WebReporter};
 
 const LOG: &str = "rneconverter.web";
@@ -192,6 +192,9 @@ impl App {
             if !unknown.is_empty() {
                 return (400, json!({"error": format!("選んだファイルが今の設定にありません: {}。画面を読み直してください。", unknown.join(", "))}));
             }
+        }
+        if trial::real_is_running(&self.paths) {
+            return (409, json!({"error": "本番の RNE Converter が変換中です。終わってから試してください。", "status": self.state.snapshot()}));
         }
         let checks = checks::run_checks(&s);
         let s = match s {
@@ -671,6 +674,10 @@ fn page(app: &App, path: &str) -> Response {
                 .replace("{{TOKEN}}", &app.token)
                 .replace("{{INSTANCE}}", &app.instance)
                 .replace("{{MODE}}", app.mode.name())
+                .replace("{{TRIAL}}", &match trial::banner(&app.paths) {
+                    m if m.is_empty() => m,
+                    m => format!(r#"<div class="trial" id="trial" role="note">{m}</div>"#),
+                })
                 .replace("{{VERSION}}", &format!("{} ({})", buildinfo::VERSION, app.build));
             (html, "text/html; charset=utf-8")
         }

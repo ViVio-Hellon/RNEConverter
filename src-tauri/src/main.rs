@@ -31,7 +31,7 @@ use rneconverter_core::progress::{ConsoleReporter, Reporter};
 use rneconverter_core::runlog::RunRecorder;
 use rneconverter_core::control::{self as launch, err_line, out_line};
 use rneconverter_core::extract::procs;
-use rneconverter_core::{buildinfo, import, sys};
+use rneconverter_core::{buildinfo, import, sys, trial};
 
 use cli::Action;
 
@@ -82,7 +82,9 @@ fn start(argv: &[String]) -> i32 {
     let root = app_root();
     launch::set_launcher(args.launcher);
     let mode = if args.action == Action::Web { "browser" } else { "desktop" };
-    let paths = match AppPaths::new(&root, &read_app_id(&root), None).ensure() {
+    let real = AppPaths::new(&root, &read_app_id(&root), None);
+    let paths = if args.trial { AppPaths::new(&root, &real.app_id, Some(trial::base_for(&real.base))) } else { real.clone() };
+    let paths = match paths.ensure() {
         Ok(p) => p,
         Err(e) => {
             launch::emit_error(&read_app_id(&root), mode, "data_unavailable", &format!("データの場所を作れません: {e}"));
@@ -110,7 +112,15 @@ fn start(argv: &[String]) -> i32 {
     if args.action == Action::Window && !args.launcher && window::other_window_is_open(&paths) {
         return 0; // 開いている窓を前に出した
     }
-    let migrated = paths.migrate_legacy();
+    if args.trial && args.action != Action::Stop {
+        if let Err(e) = trial::prepare(&real, &paths) {
+            let m = format!("試す準備ができませんでした: {e}");
+            launch::emit_error(&paths.app_id, mode, "data_unavailable", &m);
+            notify(&m);
+            return 1;
+        }
+    }
+    let migrated = if args.trial { Vec::new() } else { paths.migrate_legacy() };
     if let Err(e) = logsetup::setup(&paths, !matches!(args.action, Action::Window | Action::Stop)) {
         err_line(&format!("ログを始められません: {e}")); // 記録できなくても動かす
     }
@@ -144,6 +154,10 @@ fn batch(paths: &AppPaths, action: Action, only: Vec<String>, mode: Option<Strin
     if action == Action::Check {
         log::info!(target: LOG, "設定 OK: rne={} backup={} save_dir={} mode={}", s.rne_list.len(), s.backup_list.len(), s.output.save_dir, s.extract.mode);
         return 0;
+    }
+    if trial::real_is_running(paths) {
+        log::error!(target: LOG, "本番の RNE Converter が変換中です。終わってから試してください。");
+        return 3;
     }
     let _lock = match local_lock(&paths.runtime, "app.lock") {
         Ok(l) => l,

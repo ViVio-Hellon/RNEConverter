@@ -43,6 +43,7 @@ RNEConverter/
 │  ├─ assets/           画面（HTML / CSS / JS）・ps1・vbs（exe に組み込む）
 │  └─ tests/            移行前の出力との突き合わせ（golden/）・試験用の入力（fixtures/）
 ├─ src-tauri/           入口: コマンド・窓（Tauri）・ブラウザ版（Axum）
+├─ package/             試す・配る zip を作る（欠けたファイルがあれば失敗する）
 ├─ tests/               exe を起動する試験（窓・画面・偽の SymNavi・Python の無い Windows）
 └─ docs/                解析・調査・設計
 ```
@@ -52,6 +53,15 @@ RNEConverter/
 - **ツールのフォルダを新しい版に入れ替えても、設定・認証・ログは消えません。** ツールのフォルダの `config/` は既定値だけで、画面で変えた項目はデータの場所の `config/settings.json` に差分として残ります（新しい版で既定値が変わっても、変えていない項目には新しい既定値が効く）。
 - `%LOCALAPPDATA%` は使いません。以前 `%LOCALAPPDATA%\RNEConverter` にあった認証・ログ・記録・控えは、初回の起動で写します。
 - 何が必要で、何が作られるかは、実行タブの「入力と出力」と設定タブの「必要なもの」で一覧できます（RNE ファイルの場所と有無、SymNavi.exe、ログイン、出力先に書けるか、RNE ごとに作られるファイル）。
+
+## 試す（本番を触らない）
+
+GitHub Actions の成果物 **`RNEConverter-trial`**（zip）を展開し、**`試しに起動.bat`** をダブルクリックする。ほかにすることは無い。
+
+- 本番のデータの場所の隣 `…\RNEConverter_trial\` に、設定・認証・RNE・控えの写しを作って動く。できたファイルは `RNEConverter_trial\output\` に入る。
+- 画面の上に「試し」の帯が出ている間は、設定に何と書いても、本番の設定と共有フォルダには書かない。
+- 本番の RNE か SymNavi が見つからない PC では、見本のデータで動く。
+- 本番の窓を開いたままでも試せる。やめるときは zip のフォルダと `RNEConverter_trial` を消す。
 
 ## セットアップ
 

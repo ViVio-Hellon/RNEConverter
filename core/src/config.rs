@@ -199,7 +199,7 @@ pub fn load(p: &AppPaths) -> Result<Settings> {
         })
         .collect();
     let backup_list = match read_json(&p.root.join("config").join("backup_list.json"))? {
-        Some(Value::Array(a)) => a
+        Some(Value::Array(a)) if !crate::trial::is_trial(p) => a
             .iter()
             .filter_map(Value::as_object)
             .map(|b| {

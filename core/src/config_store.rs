@@ -37,7 +37,7 @@ fn read_obj(path: &Path) -> Result<Obj> {
     })
 }
 
-fn write_json(path: &Path, data: &Value) -> Result<()> {
+pub(crate) fn write_json(path: &Path, data: &Value) -> Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).on(d)?;
     }
@@ -121,6 +121,7 @@ pub fn credentials_path(p: &AppPaths) -> PathBuf {
 pub fn load_raw_settings(p: &AppPaths) -> Result<Obj> {
     let mut data = read_obj(&default_settings_path(p))?;
     deep_update(&mut data, &read_obj(&user_settings_path(p))?);
+    crate::trial::confine(p, &mut data);
     Ok(data)
 }
 

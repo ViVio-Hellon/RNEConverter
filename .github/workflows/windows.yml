@@ -1,13 +1,16 @@
 # RNEConverter.exe（Windows）を作って確かめる
 #
-# 作るもの: RNEConverter.exe（成果物 "RNEConverter-windows" から取れる）。
-# 配るときは、ツールのフォルダの直下（Start.vbs と同じ場所）に置く。Python などは要らない。
+# 作るもの: 成果物 "RNEConverter-trial"（zip。展開して「試しに起動.bat」を開けば試せる。配る時もこの中身を置く）。
 #
 # 確かめること（どれも Windows の上で）:
 #   test       Rust の試験（移行前の出力との突き合わせを含む）
 #   build      配る exe を作る
 #   window     exe を本当に起動: 窓・進捗の小窓・Start.vbs・start.bat・stop.bat（訊く所まで）・ポートを使わないこと・多重起動の禁止
 #   contract   標準出力の受け取りと、連携契約 v1 の確認（contract/）
+#   package    配る・試すフォルダを作る（成果物 "RNEConverter-trial"。欠けたファイルがあれば失敗する）
+#   trial      その zip の「試しに起動.bat」を開き、窓のボタンを本当に押す。本番の設定と共有フォルダが変わらないこと
+#   previous   前の版（1.0.0）と同じデータで動かし、結果が同じこと・前の版に戻せること
+#   launcher   いまのランチャーの本物のプログラムで、登録・起動・停止を通す
 #   symnavi    偽の SymNavi（DDE）と偽の SymNaviA.dll（32bit）を相手に、取り出しの全方式を通しで動かす
 #   browser    ブラウザ版の画面の試験（Playwright）
 #   no-python  Python の入っていない Windows（コンテナ）で動かす
@@ -105,6 +108,113 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File contract/stdout_probe.ps1 -Dir out
       - name: 連携契約 v1 の確認（両モード・確かめていない項目も不合格にする）
         run: powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe out/RNEConverter.exe -AppId RNEConverter -Strict
+
+  package:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-windows
+          path: out
+      - run: node package/make.js out/RNEConverter.exe trial
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RNEConverter-trial
+          path: trial
+          if-no-files-found: error
+
+  trial:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-trial
+          path: trial
+      - run: node package/make.js --check trial
+      - name: 欠けたファイルに気付くか
+        shell: pwsh
+        run: |
+          Copy-Item trial broken -Recurse
+          Remove-Item broken/launcher_stop.bat
+          node package/make.js --check broken
+          if ($LASTEXITCODE -eq 0) { throw '欠けたファイルに気付かない' }
+          exit 0
+      - run: npm install --prefix .. --no-save playwright-core
+      - name: 試しに起動して、画面のボタンを押す
+        run: node tests/windows/trial.js trial
+
+  old:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: old-exe
+          key: rneconverter-1.0.0-fcca67f
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: fcca67f9612e21e580632ed427e2b2845167a737
+          path: src
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cd src
+          cargo build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir ../old-exe
+          copy target/release/RNEConverter.exe ../old-exe/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: test-only-old
+          path: old-exe
+          if-no-files-found: error
+
+  previous:
+    needs: [build, old]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v6
+        with:
+          path: out
+      - run: node tests/windows/previous.js out/test-only-old/RNEConverter.exe out/RNEConverter-windows/RNEConverter.exe
+
+  launcher:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ViVio-Hellon/python-business-tools-launcher
+          ref: e9b87b2c8d0a89d5b264251abd53380b34133de7
+          path: launcher
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-trial
+          path: trial
+      - name: いまのランチャーから起動・停止
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/windows/launcher_real.py launcher trial
 
   symnavi:
     needs: [build, fakes]
