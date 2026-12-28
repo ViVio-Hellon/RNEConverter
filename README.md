@@ -236,7 +236,7 @@ RNEConverter.exe --to-sqlite --accdb \\srv\share\SIKAHIKINOW.accdb --out SIKAHIK
 
 ## 作り方と試験
 
-exe は GitHub Actions（`.github/workflows/windows.yml`）が作ります。成果物 `RNEConverter-windows` に入っています。押すたびに下の試験を Windows の上で全部流します。
+exe は GitHub Actions（`.github/workflows/windows.yml`）が作ります。成果物 `RNEConverter-trial`（展開して使えるツールのフォルダ一式）に入っています。押すたびに下の試験を Windows の上で全部流します。
 
 ```
 cargo test --workspace                               # 部品の試験と、移行前の出力との突き合わせ
@@ -244,6 +244,10 @@ cargo build                                          # デバッグ版
 node tests/browser/run_all.js                        # 画面の試験 6 本（Chromium。Node.js と playwright が必要）
 node tests/desktop_smoke.js target/debug/RNEConverter     # 窓・進捗の小窓・排他・stop（Linux は xvfb-run -a を前に付ける）
 node tests/windows/e2e.js …                          # 偽の SymNavi と 32bit DLL を相手に取り出しを通す（使い方はファイルの先頭）
+node package/make.js <exe> <フォルダ>                # 試す・配る zip の中身を作る（欠けたファイルがあれば失敗する）
+node tests/windows/trial.js <フォルダ>               # 「試しに起動.bat」を開き、窓のボタンを本当に押す。本番が変わらないこと
+node tests/windows/previous.js <前の版の exe> <exe>  # 前の版と同じデータで動かし、中身が同じこと・戻せること
+python tests/windows/launcher_real.py …              # 本物のランチャーのプログラムで登録・起動・停止（CI だけ。ツールは Python を使わない）
 ```
 
 ## 設計上の判断（確認事項への対応）

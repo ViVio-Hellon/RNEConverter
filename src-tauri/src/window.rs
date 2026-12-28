@@ -100,27 +100,29 @@ fn on_close_requested(handle: AppHandle, window: WebviewWindow, app: Arc<App>) {
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(1500));
         if !CLOSE_ACK.load(SeqCst) {
-            confirm_close(handle, app);
+            confirm_close(handle, window, app);
         }
     });
 }
 
 /// 画面が答えないとき、exe が自分で確かめる（実行中なら「終了しますか」）
-fn confirm_close(handle: AppHandle, app: Arc<App>) {
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn confirm_close(handle: AppHandle, window: WebviewWindow, app: Arc<App>) {
     if CONFIRMING.swap(true, SeqCst) {
         return;
     }
     let quit = !app.state.running() || {
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = handle.run_on_main_thread(move || {
-            let _ = tx.send(
-                AsyncMessageDialog::new()
-                    .set_description("実行中です。中断して終了しますか？")
-                    .set_title(TITLE)
-                    .set_level(MessageLevel::Warning)
-                    .set_buttons(MessageButtons::OkCancelCustom(QUIT_YES.into(), QUIT_NO.into()))
-                    .show(),
-            );
+            let ask = AsyncMessageDialog::new()
+                .set_description("実行中です。中断して終了しますか？")
+                .set_title(TITLE)
+                .set_level(MessageLevel::Warning)
+                .set_buttons(MessageButtons::OkCancelCustom(QUIT_YES.into(), QUIT_NO.into()));
+            // 本体の窓の持ち物にする。しないと後ろに隠れて、× が効かないように見える
+            #[cfg(windows)]
+            let ask = ask.set_parent(&window);
+            let _ = tx.send(ask.show());
         });
         rx.recv().is_ok_and(|answer| chose_quit(&tauri::async_runtime::block_on(answer)))
     };

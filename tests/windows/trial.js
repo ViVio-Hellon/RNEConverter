@@ -149,24 +149,6 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
               [void][X.M]::SetCursorPos([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)); Start-Sleep -Milliseconds 100
               [X.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [X.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); 'pressed'; exit } } }
         Start-Sleep -Milliseconds 300 }`);
-    { // 診断（一時的）
-      const r = spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8
-      Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
-      Add-Type -Name M -Namespace X -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c,string n); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(System.Drawing.Point p); [DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindowEnabled(System.IntPtr h); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,System.UIntPtr e); [DllImport("user32.dll",SetLastError=true)] public static extern System.IntPtr SendMessageTimeoutW(System.IntPtr h,uint m,System.IntPtr w,System.IntPtr l,uint f,uint t,out System.IntPtr r);' -ReferencedAssemblies System.Drawing
-      function shot($n){ $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $m=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($m); $g.CopyFromScreen(0,0,0,0,$m.Size); $q=New-Object Drawing.Bitmap $m,640,480; $o=New-Object IO.MemoryStream; $q.Save($o,[Drawing.Imaging.ImageFormat]::Jpeg); 'SHOT '+$n+' '+$b.Width+'x'+$b.Height; $t=[Convert]::ToBase64String($o.ToArray()); for($i=0;$i -lt $t.Length;$i+=800){ 'B64'+$n+' '+$t.Substring($i,[Math]::Min(800,$t.Length-$i)) } }
-      $h=[IntPtr]::Zero; foreach($i in 1..40){ $h=[X.M]::FindWindowW('#32770','RNE Converter'); if($h -ne 0){break}; Start-Sleep -Milliseconds 200 }
-      Start-Sleep 1; "dialog $h front $([X.M]::GetForegroundWindow()) enabled $([X.M]::IsWindowEnabled($h))"
-      $w=[Windows.Automation.AutomationElement]::FromHandle($h)
-      $e=$w.FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,'中断して終了する')))
-      $r=$e.Current.BoundingRectangle; "rect $r off $($e.Current.IsOffscreen) en $($e.Current.IsEnabled) h $($e.Current.NativeWindowHandle)"
-      shot 1
-      $x=[int]($r.X+$r.Width/2); $y=[int]($r.Y+$r.Height/2); "at $([X.M]::WindowFromPoint((New-Object Drawing.Point $x,$y)))"
-      "cursor $([X.M]::SetCursorPos($x,$y))"; [X.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [X.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep 2; "click -> $([X.M]::IsWindow($h))"
-      try{ $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'invoked' }catch{ "invoke err $_" }; Start-Sleep 2; "invoke -> $([X.M]::IsWindow($h))"
-      $o=[IntPtr]::Zero; "tdm $([X.M]::SendMessageTimeoutW($h,1126,[IntPtr]1000,[IntPtr]::Zero,2,3000,[ref]$o)) $o"; Start-Sleep 2; "tdm -> $([X.M]::IsWindow($h))"
-      shot 2`], { encoding: "utf8", timeout: 90000 });
-      console.log(r.stdout, r.stderr.slice(0, 1500)); await sleep(4000); console.log("alive", alive(w.pid));
-    }
     check("画面が答えない時も、変換中なら exe が訊く。「中断して終了する」で終わる", press("中断して終了する") === "pressed" && !!(await until(() => !alive(w.pid), 30)));
     check("中断しても作りかけが残らない", made() === "SIKAHIKI.sqlite3,SIKALOT.sqlite3" && rows(path.join(TRIAL, "output/SIKALOT.sqlite3"), "試しの表").length > 1000, made());
     if (alive(w.pid)) throw new Error("窓が終わっていない");
