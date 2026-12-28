@@ -121,9 +121,9 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
 
     // ---- 4. 窓の × ----
     await p.click("#tab-settings"); await p.fill('[data-k="output.table_name"]', "保存しない");
+    console.log("     未保存の表示:", (await p.textContent("#save-state").catch(() => "")), await p.evaluate(() => typeof window.__rneCloseRequested));
     p.answer(false); cross(w.pid);
     check("未保存で × を押すと訊く。やめれば閉じない", !!(await until(() => p.asked.some((m) => m.includes("保存していない")))) && (await sleep(2500), alive(w.pid)), p.asked.join(" / "));
-    p.answer(true); await p.locator("#btn-reset, #btn-discard, #btn-revert").first().click().catch(() => {});
     await p.fill('[data-k="output.table_name"]', "試しの表");
     await p.click("#tab-run"); p.asked.length = 0;
     await p.click("#btn-run"); await p.waitForFunction(() => document.querySelector("#btn-run").disabled);
@@ -146,7 +146,11 @@ const made = () => fs.existsSync(path.join(TRIAL, "output")) ? fs.readdirSync(pa
     check("何も無ければ、× ですぐ終わる", !!(await until(() => !alive(w.pid))) && p.asked.length === 0);
     check("最後まで、本番の設定・ツール・共有フォルダは変わらない", conf() === before);
     check("プロセスが残らない", !!(await until(() => count() === 0)), `${count()}`);
-  } catch (e) { check("最後まで動く", false, e.stack); } finally {
+  } catch (e) {
+    check("最後まで動く", false, e.stack);
+    const d = path.join(TRIAL, "logs/rneconverter");
+    if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) console.log(f + "\n" + fs.readFileSync(path.join(d, f), "utf8").slice(-1800));
+  } finally {
     for (const pid of [w && w.pid, real && real.pid]) if (pid && alive(pid)) try { process.kill(pid); } catch { /* 済み */ }
   }
   console.log(`\n${n - ng}/${n} OK`);
