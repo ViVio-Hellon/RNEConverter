@@ -229,6 +229,9 @@ pub fn run(paths: AppPaths) -> i32 {
         })
         .invoke_handler(tauri::generate_handler![close_ack, close_window])
         .on_window_event(move |window, event| {
+            if let WindowEvent::Resized(_) = event {
+                for_close.minimized(window.is_minimized().unwrap_or(false));
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !blocked {
                     api.prevent_close();

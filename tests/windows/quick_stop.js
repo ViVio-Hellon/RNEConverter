@@ -14,9 +14,9 @@ const info = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, "ru
 const stop = (...a) => { const t = Date.now(), r = spawnSync(exe, ["--stop", ...a], { env, encoding: "utf8", timeout: 60000 }); return { rc: r.status, sec: (Date.now() - t) / 1000, out: r.stdout.trim() }; };
 const show = (pid, cmd) => spawnSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name W -Namespace X -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h,int c); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'; $h=(Get-Process -Id ${pid}).MainWindowHandle; [void][X.W]::ShowWindow($h,${cmd}); Start-Sleep -Milliseconds 50; [X.W]::IsIconic($h)`], { encoding: "utf8", timeout: 30000 }).stdout.trim();
 /* 窓の中の画面（WebView2 の renderer）を止める・動かす。止めた数を返す */
-const freeze = (on) => +spawnSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name N -Namespace X -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${on ? "NtSuspendProcess" : "NtResumeProcess"}(System.IntPtr h);'; $n=0; Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match '--type=renderer' -and $_.CommandLine -match 'RNEConverter|rneconverter' } | ForEach-Object { if([X.N]::${on ? "NtSuspendProcess" : "NtResumeProcess"}((Get-Process -Id $_.ProcessId).Handle) -eq 0){ $n++ } }; $n`], { encoding: "utf8", timeout: 30000 }).stdout.trim();
+const freeze = (on, then = "") => spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -Name N -Namespace X -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${on ? "NtSuspendProcess" : "NtResumeProcess"}(System.IntPtr h);'; $n=0; $all=@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match '--type=renderer' -and $_.CommandLine -match 'rneconverter' } | ForEach-Object { (Get-Process -Id $_.ProcessId).Handle }); foreach($h in $all){ if([X.N]::${on ? "NtSuspendProcess" : "NtResumeProcess"}($h) -eq 0){ $n++ } }; ${then || "$n"}`], { env, encoding: "utf8", timeout: 60000 }).stdout.trim();
 let p;
-const open = async (ready = true) => { p = spawn(exe, [], { env, stdio: "ignore" }); await until(() => info().pid === p.pid && (!ready || info().state === "ready")); };
+const open = async (ready = true) => { if (p && p.exitCode === null) { stop("--force"); await until(() => p.exitCode !== null, 10); } p = spawn(exe, [], { env, stdio: "ignore" }); await until(() => info().pid === p.pid && (!ready || info().state === "ready")); };
 const ended = async (r) => r.rc === 0 && !!(await until(() => p.exitCode !== null, 5));   // 終わった知らせは少し遅れて届く
 const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
 
@@ -31,8 +31,10 @@ const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
     check("最小化した", show(p.pid, 6) === "True");
     // 画面が休まされて 3 分以上答えない状態を作る（窓の中の画面のプロセスを止めておく）
     await sleep(2000); const held = freeze(true); await sleep(200000);
-    freeze(false); const back = show(p.pid, 9); r = stop();
-    check("最小化して 3 分以上答えなかった画面を、戻した直後に止められる", held > 0 && back === "False" && await ended(r), text(r));
+    const back = show(p.pid, 9), t = Date.now();
+    // 画面が動き出すのと同時に止める
+    const out = freeze(false, `$o = & '${exe}' --stop | Out-String; "$LASTEXITCODE $o"`); r = { rc: +out.split(" ")[0], sec: (Date.now() - t) / 1000, out: out.slice(2).trim() };
+    check("最小化して 3 分以上答えなかった画面を、戻した直後に止められる", +held > 0 && back === "False" && await ended(r), text(r));
     await open(); await sleep(3000); show(p.pid, 6); await sleep(2000); freeze(true); await sleep(200000); r = stop();
     check("最小化したまま答えなくても、未保存が無いと分かっているので止まる", await ended(r) && r.sec < 12, text(r));
     await open(); await sleep(3000); freeze(true); await sleep(200000); r = stop();

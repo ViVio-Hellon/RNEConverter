@@ -78,6 +78,8 @@ struct Session {
     /// 最後の画面が閉じられた時刻（/api/bye）
     closed_at: Option<f64>,
     last_tick: Option<f64>,
+    /// 窓を最小化した時刻（最小化は画面には伝わらないので、exe が見張る）。そのあとで画面が答えていれば、その時の状態を信じてよい
+    minimized_at: Option<f64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -156,7 +158,7 @@ impl App {
             stopping: AtomicBool::new(false),
             gate: Mutex::default(),
             test_busy: control::test_busy(),
-            session: Mutex::new(Session { last_seen: now(), tabs: HashMap::new(), closed: VecDeque::new(), closed_at: None, last_tick: None }),
+            session: Mutex::new(Session { last_seen: now(), tabs: HashMap::new(), closed: VecDeque::new(), closed_at: None, last_tick: None, minimized_at: None }),
             thread: Mutex::new(None),
             stopper: OnceLock::new(),
             poker: OnceLock::new(),
@@ -327,15 +329,30 @@ impl App {
     }
 
     /// 画面が答えず、保存していない変更があるか分からない。
-    /// 裏の画面は最後の知らせを信じる。窓の画面がまだ 1 度もつながっていなければ、入力のしようが無い
+    /// 裏の画面・最小化した窓は触れないので、最後の知らせを信じる。窓の画面がまだ 1 度もつながっていなければ、入力のしようが無い
     fn unsure(&self, t: f64) -> bool {
-        self.session.lock().unwrap().tabs.values().any(|x| !x.away && t - x.seen > SILENT_SEC)
+        let s = self.session.lock().unwrap();
+        s.tabs.values().any(|x| t - x.seen > SILENT_SEC && !x.away && !s.minimized_at.is_some_and(|m| x.seen >= m))
     }
 
     /// 画面の答えを待ってみる方がよい（起動した直後・長く答えていない）
     fn unheard(&self, t: f64) -> bool {
         let s = self.session.lock().unwrap();
         (self.mode == Mode::Desktop && s.tabs.is_empty()) || s.tabs.values().any(|x| t - x.seen > SILENT_SEC)
+    }
+
+    /// 窓を最小化した・戻した。画面のいまの状態を訊いておく
+    pub fn minimized(&self, on: bool) {
+        {
+            let mut s = self.session.lock().unwrap();
+            if s.minimized_at.is_some() == on {
+                return;
+            }
+            s.minimized_at = on.then(now);
+        }
+        if let Some(f) = self.poker.get() {
+            f();
+        }
     }
 
     /// 停止を決める前に、画面の答えを少し待つ

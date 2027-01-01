@@ -296,6 +296,14 @@ fn 裏の画面は最後の知らせを信じ_答えを待つ長さには限り�
     let t0 = Instant::now();
     a.wait_answer(Duration::from_millis(600));
     assert!(t0.elapsed() >= Duration::from_millis(600) && a.stop_blocker(now()).unwrap().contains("分かりません"));
+    // 窓を最小化したあとで答えていれば、その時の状態を信じる。戻したら、もう信じない
+    a.minimized(true);
+    a.session.lock().unwrap().minimized_at = Some(now() - 1001.0);
+    assert!(a.stop_blocker(now()).is_none());
+    a.session.lock().unwrap().minimized_at = Some(now() - 900.0); // 最小化より前から答えていない
+    assert!(a.stop_blocker(now()).is_some());
+    a.minimized(false);
+    assert!(a.stop_blocker(now()).is_some());
     // 頼まれて答えれば、すぐ決まる。未保存なら断る
     let b = a.clone();
     a.on_poke(move || b.seen("A", now(), Some(true), false));
