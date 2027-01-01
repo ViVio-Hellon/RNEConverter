@@ -16,7 +16,7 @@ pub mod settings_api;
 pub mod state;
 mod views;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -48,6 +48,10 @@ pub const WATCH_SEC: u64 = 15;
 const SLEEP_GAP_SEC: f64 = 90.0;
 /// これだけ画面から何も来なければ「画面が答えない」とみなす（裏のタブの問い合わせは 1 分ごとまで落とされる）
 const SILENT_SEC: f64 = 180.0;
+/// 停止を頼まれた時、画面の答えを待つ長さ（起動した直後・最小化から戻した直後）。頼む側の待ち（`Limits::reply`）より短く
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// 閉じた画面の番号を覚えておく数
+const CLOSED_KEEP: usize = 500;
 /// 停止の頼みと状態の見回り
 const CONTROL_MS: u64 = 300;
 
@@ -68,6 +72,9 @@ struct Session {
     last_seen: f64,
     /// 開いている画面（タブ）
     tabs: HashMap<String, Tab>,
+    /// 閉じた画面の番号。あとから届いた知らせ（裏に回った・問い合わせの残り）で、開いていると数え直さない。
+    /// 再読み込みや「戻る」で本当に戻ってきた画面は、新しい番号を名乗る
+    closed: VecDeque<String>,
     /// 最後の画面が閉じられた時刻（/api/bye）
     closed_at: Option<f64>,
     last_tick: Option<f64>,
@@ -79,8 +86,8 @@ struct Tab {
     seen: f64,
     /// 保存していない変更がある（画面を開いてから利用者が変えたもの）
     dirty: bool,
-    /// ブラウザが眠らせた。眠っている間は変わらないので、知らせが来なくても最後の状態を信じてよい
-    asleep: bool,
+    /// 裏に回っている・ブラウザが眠らせた。利用者が触れないので、知らせが来なくても最後の状態を信じてよい
+    away: bool,
 }
 
 pub struct App {
@@ -109,6 +116,8 @@ pub struct App {
     thread: Mutex<Option<JoinHandle<()>>>,
     /// 受け付けを止める関数
     stopper: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// 窓の画面に、いますぐ問い合わせるよう頼む関数
+    poker: OnceLock<Box<dyn Fn() + Send + Sync>>,
     reason: Mutex<String>,
     first: Mutex<Vec<&'static str>>,
     #[cfg(test)]
@@ -147,9 +156,10 @@ impl App {
             stopping: AtomicBool::new(false),
             gate: Mutex::default(),
             test_busy: control::test_busy(),
-            session: Mutex::new(Session { last_seen: now(), tabs: HashMap::new(), closed_at: None, last_tick: None }),
+            session: Mutex::new(Session { last_seen: now(), tabs: HashMap::new(), closed: VecDeque::new(), closed_at: None, last_tick: None }),
             thread: Mutex::new(None),
             stopper: OnceLock::new(),
+            poker: OnceLock::new(),
             reason: Mutex::default(),
             first: Mutex::default(),
             #[cfg(test)]
@@ -159,6 +169,10 @@ impl App {
 
     pub fn on_stop(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.stopper.set(Box::new(f));
+    }
+
+    pub fn on_poke(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.poker.set(Box::new(f));
     }
 
     pub fn url(&self) -> String {
@@ -312,10 +326,27 @@ impl App {
         }
     }
 
-    /// 画面が答えず、保存していない変更があるか分からない
+    /// 画面が答えず、保存していない変更があるか分からない。
+    /// 裏の画面は最後の知らせを信じる。窓の画面がまだ 1 度もつながっていなければ、入力のしようが無い
     fn unsure(&self, t: f64) -> bool {
+        self.session.lock().unwrap().tabs.values().any(|x| !x.away && t - x.seen > SILENT_SEC)
+    }
+
+    /// 画面の答えを待ってみる方がよい（起動した直後・長く答えていない）
+    fn unheard(&self, t: f64) -> bool {
         let s = self.session.lock().unwrap();
-        (self.mode == Mode::Desktop && s.tabs.is_empty()) || s.tabs.values().any(|x| !x.asleep && t - x.seen > SILENT_SEC)
+        (self.mode == Mode::Desktop && s.tabs.is_empty()) || s.tabs.values().any(|x| t - x.seen > SILENT_SEC)
+    }
+
+    /// 停止を決める前に、画面の答えを少し待つ
+    fn wait_answer(&self, limit: Duration) {
+        let t0 = Instant::now();
+        while self.busy_why().is_empty() && self.unheard(now()) && t0.elapsed() < limit {
+            if let Some(f) = self.poker.get() {
+                f();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
 
     /// 止めてよくないわけ（日本語の 1 行）。止めてよければ None
@@ -400,6 +431,9 @@ impl App {
 
     fn answer_stop(self: &Arc<Self>) {
         let Some(r) = instance::take_stop_request(&self.paths.runtime) else { return };
+        if !r.force {
+            self.wait_answer(ANSWER_WAIT);
+        }
         let (code, m) = match self.try_quit(r.force, "stop.bat") {
             Ok(()) => (0, "終了します。".to_string()),
             Err(why) => (3, why),
@@ -410,34 +444,37 @@ impl App {
         }
     }
 
-    /// 画面から問い合わせがあった（tab = 画面ごとの番号。dirty = 保存していない変更があるか。言わなければ前のまま）
-    fn seen(&self, tab: &str, t: f64, dirty: Option<bool>) {
+    /// 画面から問い合わせがあった（tab = 画面ごとの番号。dirty = 保存していない変更があるか。言わなければ前のまま。away = 裏に回っている）。
+    /// 閉じた画面からの遅れた知らせは数えない
+    fn seen(&self, tab: &str, t: f64, dirty: Option<bool>, away: bool) {
+        let tab: String = tab.chars().take(40).collect();
         let mut s = self.session.lock().unwrap();
+        if s.closed.contains(&tab) {
+            return;
+        }
         s.last_seen = t;
         if !tab.is_empty() {
-            let x = s.tabs.entry(tab.chars().take(40).collect()).or_default();
-            *x = Tab { seen: t, dirty: dirty.unwrap_or(x.dirty), asleep: false };
+            let x = s.tabs.entry(tab).or_default();
+            *x = Tab { seen: t, dirty: dirty.unwrap_or(x.dirty), away };
             s.closed_at = None;
-        }
-    }
-
-    /// ブラウザが画面を眠らせる（freeze）
-    fn asleep(&self, tab: &str, dirty: bool) {
-        self.seen(tab, now(), Some(dirty));
-        if let Some(x) = self.session.lock().unwrap().tabs.get_mut(tab) {
-            x.asleep = true;
         }
     }
 
     /// 画面が閉じられた（pagehide）。全部閉じたら、猶予のあとに終わる
     fn bye(&self, tab: &str, t: f64) {
+        let tab: String = tab.chars().take(40).collect();
         let mut s = self.session.lock().unwrap();
-        s.tabs.remove(&tab.chars().take(40).collect::<String>());
-        if s.tabs.is_empty() {
+        if s.closed.contains(&tab) {
+            return;
+        }
+        s.tabs.remove(&tab);
+        s.closed.push_back(tab);
+        if s.closed.len() > CLOSED_KEEP {
+            s.closed.pop_front();
+        }
+        if s.tabs.is_empty() && self.mode == Mode::Browser {
             s.closed_at = Some(t);
-            if self.mode == Mode::Browser {
-                log::info!(target: LOG, "画面がすべて閉じられました。{CLOSED_GRACE_SEC} 秒たっても開かれなければ終了します");
-            }
+            log::info!(target: LOG, "画面がすべて閉じられました。{CLOSED_GRACE_SEC} 秒たっても開かれなければ終了します");
         }
     }
 
@@ -596,7 +633,7 @@ fn guard(app: &App, req: &Request, api: bool) -> Option<Response> {
         "0" => Some(false),
         _ => None,
     };
-    app.seen(req.header("x-tab-id"), now(), dirty);
+    app.seen(req.header("x-tab-id"), now(), dirty, req.header("x-hidden") == "1");
     None
 }
 
@@ -668,7 +705,9 @@ fn page(app: &App, path: &str) -> Response {
     let (body, ctype) = match path {
         "/" | "/index.html" => {
             if app.mode == Mode::Desktop {
-                app.session.lock().unwrap().tabs.clear(); // 窓の画面は 1 つ。読み直したら前の画面はもう無い
+                // 窓の画面は 1 つ。読み直したら前の画面はもう無い
+                let old: Vec<String> = app.session.lock().unwrap().tabs.keys().cloned().collect();
+                old.iter().for_each(|tab| app.bye(tab, now()));
             }
             let html = INDEX
                 .replace("{{TOKEN}}", &app.token)
@@ -728,7 +767,8 @@ fn post(app: &Arc<App>, req: &Request) -> Response {
         }
         let tab = data["tab"].as_str().unwrap_or("");
         if data["asleep"] == true {
-            app.asleep(tab, data["dirty"] == true);
+            log::info!(target: LOG, "ブラウザが裏の画面を眠らせました。戻ってくるまで待ちます");
+            app.seen(tab, now(), Some(data["dirty"] == true), true);
         } else {
             app.bye(tab, now());
         }

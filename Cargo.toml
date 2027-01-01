@@ -3,7 +3,8 @@ resolver = "2"
 members = ["core", "src-tauri"]
 
 [workspace.package]
-version = "1.1.0"
+# 版の番号はここだけ。画面・通知・記録・exe のプロパティは、どれもここから作る
+version = "1.1.1"
 edition = "2021"
 publish = false
 

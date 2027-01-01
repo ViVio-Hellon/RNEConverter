@@ -15,7 +15,15 @@
   // デスクトップ版（RNEConverter.exe の窓）か、ブラウザ版（Start.vbs）か
   const DESKTOP = meta("app-mode") === "desktop";
   const INSTANCE = meta("app-instance");
-  const TAB_ID = Math.random().toString(36).slice(2, 10);
+  // この画面の番号。閉じた画面の番号はツールが二度と数えないので、「戻る」で戻ってきた時は新しくする（pageshow）
+  let tabId = "";
+  function newTabId() {
+    tabId = Math.random().toString(36).slice(2, 10);
+    try { sessionStorage.setItem("rne-tab-id", tabId); } catch (_) { /* 覚えられなくてもよい */ }
+  }
+  let lostTab = "";   // ブラウザが裏で捨てた、この画面の前の番号（捨てる時は知らせが出ない）
+  try { if (document.wasDiscarded) lostTab = sessionStorage.getItem("rne-tab-id") || ""; } catch (_) { /* なし */ }
+  newTabId();
 
   const st = {
     form: null,          // サーバーから読んだ設定
@@ -31,7 +39,7 @@
 
   // ---------------- 通信 ----------------
   async function api(path, opts = {}) {
-    const init = { method: opts.method || "GET", headers: { "X-App-Token": TOKEN, "X-Tab-Id": TAB_ID, "X-Dirty": isDirty() ? "1" : "0" }, cache: "no-store" };
+    const init = { method: opts.method || "GET", headers: { "X-App-Token": TOKEN, "X-Tab-Id": tabId, "X-Dirty": isDirty() ? "1" : "0", "X-Hidden": document.hidden ? "1" : "0" }, cache: "no-store" };
     if (opts.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(opts.body);
@@ -796,24 +804,29 @@
     }
     pollTimer = setTimeout(poll, immediate ? 300 : delay);
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(true); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) poll(true);
+    else api("/api/client", { method: "POST", body: {} }).catch(() => { /* 次の問い合わせで伝わる */ });   // 裏に回ったことを知らせる
+  });
   // スリープ・眠らせたタブから戻った時はすぐ問い合わせる（タイマーは止まっていたり遅れたりする）
   window.addEventListener("focus", () => poll(true));
   window.addEventListener("online", () => poll(true));
   document.addEventListener("resume", () => poll(true));
-  window.addEventListener("pageshow", (ev) => { if (ev.persisted) poll(true); });
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted) { newTabId(); poll(true); } });
   // 画面を閉じた（または別のページへ移った）ことをツールに知らせる。全部閉じたら、ツールは少し待って終わる
-  window.addEventListener("pagehide", () => {
+  function sayBye(tab) {
     if (DESKTOP) return;   // デスクトップ版は窓を閉じたら終わる（知らせは要らない）
     try {
-      navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: TAB_ID })], { type: "application/json" }));
+      navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab })], { type: "application/json" }));
     } catch (_) { /* 知らせられなくても、ツールは長く待ってから終わる */ }
-  });
+  }
+  window.addEventListener("pagehide", () => sayBye(tabId));
+  if (lostTab) sayBye(lostTab);
 
   // ブラウザがこの画面を眠らせる（長く裏にあるタブ）。眠っている間は知らせられないので、いまの状態を伝えておく
   document.addEventListener("freeze", () => {
     try {
-      navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: TAB_ID, asleep: true, dirty: isDirty() })], { type: "application/json" }));
+      navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({ token: TOKEN, tab: tabId, asleep: true, dirty: isDirty() })], { type: "application/json" }));
     } catch (_) { /* 伝わらなければ、ツールは「分からない」として扱う */ }
   });
 
@@ -880,6 +893,7 @@
   }
   $("btn-shutdown").addEventListener("click", shutdownFlow);
   if (DESKTOP) {
+    window.__rnePoll = () => poll(true);   // 停止を決める前に、exe が画面のいまの状態を訊く
     // 窓の × が押された（exe から呼ばれる）。受け取ったことを先に返し、画面で確認する
     window.__rneCloseRequested = () => {
       // 返事が届いてから訊く（確認の窓を出すと画面が止まり、返事が届かないことがある）。届かなければ exe が自分で確かめる

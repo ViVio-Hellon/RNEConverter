@@ -107,13 +107,13 @@ fn 画面を全部閉じたら猶予のあとに終わる() {
     let a = bench("idle2").app;
     let t = 2_000_000.0;
     a.session.lock().unwrap().last_tick = Some(t);
-    a.seen("A", t, None);
+    a.seen("A", t, None, false);
     a.bye("A", t);
     assert_eq!(a.idle_check(t + 60.0), None); // 再読み込みの間は待つ
     assert_eq!(a.idle_check(t + 135.0), Some("closed"));
     // 猶予のうちに開き直したら終わらない
     a.bye("A", t + 135.0);
-    a.seen("B", t + 140.0, None);
+    a.seen("B", t + 140.0, None, false);
     assert_eq!(a.idle_check(t + 150.0), None);
     assert_eq!(a.idle_check(t + 235.0), None);
     assert_eq!(a.idle_check(t + 320.0), None);
@@ -206,8 +206,8 @@ fn 未保存のまま画面を閉じたら捨てたとみなして終わる() {
     let b = bench("dirtybye");
     let t = 3_000_000.0;
     b.app.session.lock().unwrap().last_tick = Some(t);
-    b.app.seen("A", t, Some(true));
-    b.app.seen("B", t, None);
+    b.app.seen("A", t, Some(true), false);
+    b.app.seen("B", t, None, false);
     b.app.bye("B", t);
     assert_eq!(b.app.idle_check(t + 80.0), None);
     b.app.bye("A", t + 80.0);
@@ -220,7 +220,7 @@ fn 変換中は画面を閉じても終わらない() {
     let b = bench("runbye");
     let t = 5_000_000.0;
     b.app.session.lock().unwrap().last_tick = Some(t);
-    b.app.seen("A", t, None);
+    b.app.seen("A", t, None, false);
     b.app.bye("A", t);
     b.app.state.try_start("x").unwrap();
     for k in 1..20 {
@@ -236,7 +236,7 @@ fn 変換中は画面を閉じても終わらない() {
 fn 画面が答えなければ止めない() {
     let b = bench("silent");
     let t = now();
-    b.app.seen("A", t, Some(false));
+    b.app.seen("A", t, Some(false), false);
     assert_eq!(b.app.stop_blocker(t + SILENT_SEC - 1.0), None);
     assert!(b.app.stop_blocker(t + SILENT_SEC + 1.0).unwrap().contains("分かりません"));
     // ブラウザが眠らせた画面は、眠る前の知らせを信じる
@@ -247,14 +247,61 @@ fn 画面が答えなければ止めない() {
     assert!(b.app.stop_blocker(now() + 9999.0).unwrap().contains("保存していない"));
     // 窓: 画面がまだ 1 度もつながっていない・読み直して前の画面が無くなった
     let d = App::new(b.app.paths.clone(), Mode::Desktop, 0.0, "b".into());
-    let w = Tab { app: d.clone(), id: "w" };
-    let get = |p: &str| w.raw("GET", p, None, &d.token, "app.localhost").status;
-    assert!(d.stop_blocker(now()).is_some());
+    // ページそのものの要求には、画面の番号が付かない
+    let get = |p: &str| Tab { app: d.clone(), id: if p == "/" { "" } else { "w" } }.raw("GET", p, None, &d.token, "app.localhost").status;
+    assert!(d.unheard(now()) && d.stop_blocker(now()).is_none()); // 待ってみるが、入力のしようが無いので止めてよい
     assert_eq!((get("/"), d.is_ready()), (200, false));
     assert_eq!((get("/api/status"), d.is_ready()), (200, true)); // つながって初めて「準備ができた」
     assert_eq!(d.stop_blocker(now()), None);
-    get("/");
-    assert!(d.stop_blocker(now()).is_some());
+    assert!(!d.unheard(now()));
+    d.seen("w", now(), Some(true), false);
+    get("/"); // 読み直すと、前の画面の未保存はもう無い。遅れて届いても数えない
+    d.seen("w", now(), Some(true), false);
+    assert!(d.unheard(now()) && d.stop_blocker(now()).is_none());
+}
+
+#[test]
+fn 閉じた画面は_あとから知らせが届いても数え直さない() {
+    let t = 6_000_000.0;
+    for (name, late_first) in [("late1", false), ("late2", true)] {
+        let a = bench(name).app;
+        a.session.lock().unwrap().last_tick = Some(t);
+        a.seen("A", t, Some(false), false);
+        if late_first { a.seen("A", t, Some(false), true) }
+        a.bye("A", t);
+        if !late_first { a.seen("A", t + 1.0, Some(true), true) } // 未保存の印が付いていても、閉じた画面のもの
+        a.bye("A", t + 60.0); // 二重に届いても、待つ長さは延びない
+        assert_eq!(a.idle_check(t + 60.0), None);
+        assert_eq!(a.idle_check(t + 121.0), Some("closed"));
+    }
+    // 2 つ開いて 1 つだけ閉じた。再読み込み・「戻る」で戻った画面（新しい番号）も、開いていると数える
+    let a = bench("late3").app;
+    a.session.lock().unwrap().last_tick = Some(t);
+    a.seen("A", t, None, false);
+    a.seen("B", t, None, false);
+    a.bye("A", t);
+    a.seen("A", t, None, true);
+    assert!((1..20).all(|k| a.idle_check(t + 60.0 * k as f64).is_none()));
+    a.bye("B", t + 1200.0);
+    a.seen("B2", t + 1201.0, None, false);
+    assert!((1..20).all(|k| a.idle_check(t + 1200.0 + 60.0 * k as f64).is_none()));
+}
+
+#[test]
+fn 裏の画面は最後の知らせを信じ_答えを待つ長さには限りがある() {
+    let a = bench("away").app;
+    a.seen("A", now() - 1000.0, Some(false), true);
+    assert!(a.unheard(now()) && a.stop_blocker(now()).is_none());
+    a.seen("A", now() - 1000.0, Some(false), false); // 表なのに答えない
+    let t0 = Instant::now();
+    a.wait_answer(Duration::from_millis(600));
+    assert!(t0.elapsed() >= Duration::from_millis(600) && a.stop_blocker(now()).unwrap().contains("分かりません"));
+    // 頼まれて答えれば、すぐ決まる。未保存なら断る
+    let b = a.clone();
+    a.on_poke(move || b.seen("A", now(), Some(true), false));
+    let t0 = Instant::now();
+    a.wait_answer(ANSWER_WAIT);
+    assert!(t0.elapsed() < ANSWER_WAIT && a.stop_blocker(now()).unwrap().contains("保存していない"));
 }
 
 /// 強制終了で変換を中断しても、作りかけが完成品の名前で残らない

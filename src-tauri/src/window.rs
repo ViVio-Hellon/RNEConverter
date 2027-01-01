@@ -253,10 +253,16 @@ pub fn run(paths: AppPaths) -> i32 {
                 // アプリの外のページは窓の中で開かない
                 .on_navigation(is_app_url)
                 .build();
-            if let Err(e) = made {
-                let rc = cannot_open(&for_setup.paths, &e.to_string());
-                logsetup::flush();
-                std::process::exit(rc);
+            match made {
+                Ok(w) if !blocked => for_setup.on_poke(move || {
+                    let _ = w.eval("window.__rnePoll ? window.__rnePoll() : 0");
+                }),
+                Ok(_) => {}
+                Err(e) => {
+                    let rc = cannot_open(&for_setup.paths, &e.to_string());
+                    logsetup::flush();
+                    std::process::exit(rc);
+                }
             }
             Ok(())
         })

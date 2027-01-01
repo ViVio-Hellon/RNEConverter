@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "rneconverter"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "log",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "rneconverter-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "caseless",
  "chrono",

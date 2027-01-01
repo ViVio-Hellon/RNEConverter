@@ -9,6 +9,8 @@
 #   contract   標準出力の受け取りと、連携契約 v1 の確認（contract/）
 #   package    配る・試すフォルダを作る（成果物 "RNEConverter-trial"。欠けたファイルがあれば失敗する）
 #   trial      その zip の「試しに起動.bat」を開き、窓のボタンを本当に押す。本番の設定と共有フォルダが変わらないこと
+#   edge       本物の Edge で、タブを休ませても終わらず戻せば使えること・閉じれば決めた秒数で終わること
+#   quick-stop 窓を、起動した直後・最小化から戻した直後に止める。版の番号が 1 か所から出ていること
 #   previous   前の版（1.0.0）と同じデータで動かし、結果が同じこと・前の版に戻せること
 #   launcher   いまのランチャーの本物のプログラムで、登録・起動・停止を通す
 #   symnavi    偽の SymNavi（DDE）と偽の SymNaviA.dll（32bit）を相手に、取り出しの全方式を通しで動かす
@@ -221,6 +223,51 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python tests/windows/launcher_real.py launcher trial
+
+  edge:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-trial
+          path: trial
+      - run: npm install --prefix .. --no-save playwright-core
+      - name: 試験の機械の設定
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          New-Item $k -Force | Out-Null
+          New-ItemProperty $k -Name SleepingTabsEnabled -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty $k -Name SleepingTabsTimeout -PropertyType DWord -Value 30 -Force | Out-Null
+      - run: node tests/windows/edge.js trial
+
+  quick-stop:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v6
+        with:
+          name: RNEConverter-trial
+          path: trial
+      - run: npm install --prefix .. --no-save playwright-core
+      - name: 試験の機械の設定
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $k -Force | Out-Null
+          New-ItemProperty $k -Name RNEConverter.exe -Value '--remote-debugging-port=9333' -Force | Out-Null
+      - run: node tests/windows/quick_stop.js trial
 
   symnavi:
     needs: [build, fakes]

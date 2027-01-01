@@ -130,7 +130,7 @@ pub fn reused(p: &AppPaths, mode: &str) -> i32 {
 pub struct Limits {
     /// 準備ができるまで
     pub starting: Duration,
-    /// 頼みへの答え
+    /// 頼みへの答え（動いている側は、画面の答えを最大 5 秒待つ）
     pub reply: Duration,
     /// 「終わる」と答えてから、本当に終わるまで（実行の中断は最大 15 秒）
     pub gone: Duration,
@@ -138,7 +138,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { starting: Duration::from_secs(8), reply: Duration::from_secs(8), gone: Duration::from_secs(25) }
+        Limits { starting: Duration::from_secs(5), reply: Duration::from_secs(11), gone: Duration::from_secs(25) }
     }
 }
 
