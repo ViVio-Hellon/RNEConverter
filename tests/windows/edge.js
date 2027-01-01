@@ -55,8 +55,9 @@ async function rest() {
   const a = await t.attach(), p = a.pages()[0];
   await p.waitForFunction(() => document.querySelector("#conn").textContent === "接続中", null, { timeout: 15000 });
   await p.click("#btn-run");
-  check("戻すとそのまま使える（変換できる）", !!(await until(() => fs.readdirSync(t.share).filter((f) => f.endsWith(".sqlite3")).length === 3)) && (await p.textContent("#conn")) === "接続中");
-  await p.waitForFunction(() => !document.querySelector("#btn-run").disabled); await a.b.close(); await sleep(1000);
+  check("戻すとそのまま使える（変換できる）", !!(await until(() => fs.readdirSync(t.share).filter((f) => f.endsWith(".sqlite3")).length === 3))
+    && !!(await p.waitForFunction(() => !document.querySelector("#btn-run").disabled && document.querySelector("#conn").textContent === "接続中", null, { timeout: 15000 }).catch(() => null)));
+  await a.b.close(); await sleep(1000);
   await exits(t, "画面を閉じると、決めた秒数で終わる", () => t.http("close/" + t.first.id));
 }
 
@@ -86,6 +87,6 @@ async function two() {
   const r = await Promise.allSettled([rest(), two()]);
   for (const x of r) if (x.status === "rejected") check("最後まで動く", false, x.reason.stack);
   for (const k of kids) if (k.exitCode === null) spawnSync("taskkill", ["/pid", String(k.pid), "/t", "/f"]);
-  if (ng) for (const d of ["rest", "two"]) { const l = path.join(TMP, d, "home/RNEConverter/logs/rneconverter"); if (fs.existsSync(l)) for (const f of fs.readdirSync(l)) console.log(`--- ${d}\n` + fs.readFileSync(path.join(l, f), "utf8").slice(-2500)); }
+  if (ng) for (const d of ["rest", "two"]) { const l = path.join(TMP, d, "home/RNEConverter/logs/rneconverter"); if (fs.existsSync(l)) for (const f of fs.readdirSync(l)) if (f.endsWith(".log")) console.log(`--- ${d}\n` + fs.readFileSync(path.join(l, f), "utf8").slice(-2500)); }
   console.log(`\n${n - ng}/${n} OK`); process.exit(ng ? 1 : 0);
 })();

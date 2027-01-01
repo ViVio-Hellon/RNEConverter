@@ -1,4 +1,4 @@
-/* 窓の版を、起動した直後・最小化から戻した直後に止める（Windows。配る exe をそのまま使う。約 5 分）。
+/* 窓の版を、起動した直後・最小化から戻した直後に止める（Windows。配る exe をそのまま使う。約 12 分）。
  *   node tests/windows/quick_stop.js <展開した zip のフォルダ>
  * 必要: playwright-core（未保存の入力をする時だけ、窓の中の画面につなぐ。つなぎ方は trial.js と同じ） */
 const { chromium } = require("playwright-core");
@@ -27,9 +27,9 @@ const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
     }
     await open(); await sleep(3000);
     check("最小化した", show(p.pid, 6) === "True");
-    await sleep(240000);
+    await sleep(660000);   // 5 分以上隠れた画面は、WebView2 が休ませる。そこから 3 分で「答えない」になる
     const back = show(p.pid, 9); r = stop();
-    check("4 分最小化し、戻した直後に止まる", back === "False" && await ended(r), text(r));
+    check("11 分最小化し、戻した直後に止まる", back === "False" && await ended(r), text(r));
     await open(); await sleep(3000); show(p.pid, 6); await sleep(5000); r = stop();
     check("最小化したままでも止まる", await ended(r), text(r));
     // 未保存なら、どの場合も断る
@@ -49,6 +49,6 @@ const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
     check("版の番号が、Cargo.toml・--version・exe のプロパティで同じ", v === cargo && f.split(" ").every((x) => x === cargo), `${cargo} / ${v} / ${f}`);
   } catch (e) { check("最後まで動く", false, e.stack); }
   if (p && p.exitCode === null) p.kill();
-  if (ng) { const d = path.join(HOME, "logs/rneconverter"); if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) console.log(fs.readFileSync(path.join(d, f), "utf8").slice(-3000)); }
+  if (ng) { const d = path.join(HOME, "logs/rneconverter"); if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith(".log")) console.log(fs.readFileSync(path.join(d, f), "utf8").slice(-3000)); }
   console.log(`\n${n - ng}/${n} OK`); process.exit(ng ? 1 : 0);
 })();
