@@ -1,4 +1,4 @@
-/* 窓の版を、起動した直後・最小化から戻した直後に止める（Windows。配る exe をそのまま使う。約 12 分）。
+/* 窓の版を、起動した直後・最小化から戻した直後に止める（Windows。配る exe をそのまま使う。約 12 分。画面が答えない状態を 3 回作る）。
  *   node tests/windows/quick_stop.js <展開した zip のフォルダ>
  * 必要: playwright-core（未保存の入力をする時だけ、窓の中の画面につなぐ。つなぎ方は trial.js と同じ） */
 const { chromium } = require("playwright-core");
@@ -13,6 +13,8 @@ const until = async (f, sec = 30) => { for (const t = Date.now(); Date.now() - t
 const info = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, "runtime/instance.json"), "utf8")); } catch { return {}; } };
 const stop = (...a) => { const t = Date.now(), r = spawnSync(exe, ["--stop", ...a], { env, encoding: "utf8", timeout: 60000 }); return { rc: r.status, sec: (Date.now() - t) / 1000, out: r.stdout.trim() }; };
 const show = (pid, cmd) => spawnSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name W -Namespace X -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h,int c); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'; $h=(Get-Process -Id ${pid}).MainWindowHandle; [void][X.W]::ShowWindow($h,${cmd}); Start-Sleep -Milliseconds 50; [X.W]::IsIconic($h)`], { encoding: "utf8", timeout: 30000 }).stdout.trim();
+/* 窓の中の画面（WebView2 の renderer）を止める・動かす。止めた数を返す */
+const freeze = (on) => +spawnSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name N -Namespace X -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${on ? "NtSuspendProcess" : "NtResumeProcess"}(System.IntPtr h);'; $n=0; Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match '--type=renderer' -and $_.CommandLine -match 'RNEConverter|rneconverter' } | ForEach-Object { if([X.N]::${on ? "NtSuspendProcess" : "NtResumeProcess"}((Get-Process -Id $_.ProcessId).Handle) -eq 0){ $n++ } }; $n`], { encoding: "utf8", timeout: 30000 }).stdout.trim();
 let p;
 const open = async (ready = true) => { p = spawn(exe, [], { env, stdio: "ignore" }); await until(() => info().pid === p.pid && (!ready || info().state === "ready")); };
 const ended = async (r) => r.rc === 0 && !!(await until(() => p.exitCode !== null, 5));   // 終わった知らせは少し遅れて届く
@@ -27,9 +29,15 @@ const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
     }
     await open(); await sleep(3000);
     check("最小化した", show(p.pid, 6) === "True");
-    await sleep(660000);   // 5 分以上隠れた画面は、WebView2 が休ませる。そこから 3 分で「答えない」になる
-    const back = show(p.pid, 9); r = stop();
-    check("11 分最小化し、戻した直後に止まる", back === "False" && await ended(r), text(r));
+    // 画面が休まされて 3 分以上答えない状態を作る（窓の中の画面のプロセスを止めておく）
+    await sleep(2000); const held = freeze(true); await sleep(200000);
+    freeze(false); const back = show(p.pid, 9); r = stop();
+    check("最小化して 3 分以上答えなかった画面を、戻した直後に止められる", held > 0 && back === "False" && await ended(r), text(r));
+    await open(); await sleep(3000); show(p.pid, 6); await sleep(2000); freeze(true); await sleep(200000); r = stop();
+    check("最小化したまま答えなくても、未保存が無いと分かっているので止まる", await ended(r) && r.sec < 12, text(r));
+    await open(); await sleep(3000); freeze(true); await sleep(200000); r = stop();
+    check("表に出ているのに答えなければ、10 秒以内に断る", r.rc === 3 && r.sec < 10 && p.exitCode === null && r.out.includes("分かりません"), text(r));
+    freeze(false); r = stop(); check("答えるようになれば、すぐ止まる", await ended(r), text(r));
     await open(); await sleep(3000); show(p.pid, 6); await sleep(5000); r = stop();
     check("最小化したままでも止まる", await ended(r), text(r));
     // 未保存なら、どの場合も断る
