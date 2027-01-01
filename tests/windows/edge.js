@@ -27,7 +27,7 @@ async function bench(name, port) {
   const status = () => { try { return JSON.parse(spawnSync(exe, ["--status"], { env, encoding: "utf8", timeout: 15000 }).stdout); } catch { return {}; } };
   const s = await until(() => { const v = status(); return v.state === "ready" && v; });
   const edge = spawn(EDGE, [`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(TMP, name, "edge")}`, "--no-first-run", "--no-default-browser-check", s.url], { stdio: "ignore" }); kids.push(edge);
-  const http = async (p, method = "GET") => { const r = await fetch(`http://127.0.0.1:${port}/json/${p}`, { method }); return r.headers.get("content-type")?.includes("json") ? r.json() : r.text(); };
+  const http = async (p, method = "GET") => { const r = await fetch(`http://127.0.0.1:${port}/json/${p}`, { method }); const x = await r.text(); try { return JSON.parse(x); } catch { return x; } };   // activate・close は文で答える
   const pages = async () => { try { return (await http("list")).filter((x) => x.type === "page"); } catch { return []; } };
   const first = await until(async () => (await pages()).find((x) => x.url === s.url));
   const log = () => { const d = path.join(home, "logs/rneconverter"); return fs.readdirSync(d).map((f) => fs.readFileSync(path.join(d, f), "utf8")).join("\n"); };

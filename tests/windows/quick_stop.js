@@ -15,7 +15,7 @@ const stop = (...a) => { const t = Date.now(), r = spawnSync(exe, ["--stop", ...
 const show = (pid, cmd) => spawnSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name W -Namespace X -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h,int c); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'; $h=(Get-Process -Id ${pid}).MainWindowHandle; [void][X.W]::ShowWindow($h,${cmd}); Start-Sleep -Milliseconds 50; [X.W]::IsIconic($h)`], { encoding: "utf8", timeout: 30000 }).stdout.trim();
 let p;
 const open = async (ready = true) => { p = spawn(exe, [], { env, stdio: "ignore" }); await until(() => info().pid === p.pid && (!ready || info().state === "ready")); };
-const ended = (r) => r.rc === 0 && p.exitCode !== null;
+const ended = async (r) => r.rc === 0 && !!(await until(() => p.exitCode !== null, 5));   // 終わった知らせは少し遅れて届く
 const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
 
 (async () => {
@@ -23,15 +23,15 @@ const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
     let r;
     for (const wait of [0, 300, 1000]) {
       await open(false); await sleep(wait); const was = info().state; r = stop();
-      check(`起動して ${wait} ミリ秒で止める`, ended(r), `${was} ${text(r)}`);
+      check(`起動して ${wait} ミリ秒で止める`, await ended(r), `${was} ${text(r)}`);
     }
     await open(); await sleep(3000);
     check("最小化した", show(p.pid, 6) === "True");
     await sleep(240000);
     const back = show(p.pid, 9); r = stop();
-    check("4 分最小化し、戻した直後に止まる", back === "False" && ended(r), text(r));
+    check("4 分最小化し、戻した直後に止まる", back === "False" && await ended(r), text(r));
     await open(); await sleep(3000); show(p.pid, 6); await sleep(5000); r = stop();
-    check("最小化したままでも止まる", ended(r), text(r));
+    check("最小化したままでも止まる", await ended(r), text(r));
     // 未保存なら、どの場合も断る
     await open();
     const b = await until(() => chromium.connectOverCDP("http://127.0.0.1:9333").catch(() => null));
@@ -41,7 +41,7 @@ const text = (r) => `rc=${r.rc} ${r.sec.toFixed(1)} 秒 ${r.out}`;
     check("未保存なら、最小化していても断る", r.rc === 3 && p.exitCode === null && r.out.includes("保存していない"), text(r));
     show(p.pid, 9); r = stop();
     check("未保存なら、戻した直後でも断る", r.rc === 3 && p.exitCode === null, text(r));
-    r = stop("--force"); check("強制なら止まる", ended(r), text(r));
+    r = stop("--force"); check("強制なら止まる", await ended(r), text(r));
     // 版の番号は 1 か所から
     const v = spawnSync(exe, ["--version"], { env, encoding: "utf8" }).stdout.split(" ")[1];
     const f = spawnSync("powershell", ["-NoProfile", "-Command", `$i=(Get-Item '${exe}').VersionInfo; $i.FileVersion+' '+$i.ProductVersion`], { encoding: "utf8" }).stdout.trim();
